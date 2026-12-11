@@ -1,3 +1,4 @@
+mod document_io;
 mod handoff;
 
 use crate::session_ui::{Action as SessionAction, ReviewFrame, SessionView};
@@ -75,6 +76,8 @@ impl Edits {
 }
 enum Outcome {
     Loaded(image::RgbaImage, String),
+    DocumentOpened(Document, PathBuf),
+    DocumentSaved(framecraft::editable_document::PublishedDocument, u64),
     Captured(Option<image::RgbaImage>),
     AutoSaved(image::RgbaImage, Result<PathBuf, String>),
     Direct(handoff::LastCapture),
@@ -96,6 +99,7 @@ struct Job {
 
 enum Pending {
     Open(PathBuf),
+    OpenDocument(PathBuf),
     Capture(CaptureMode),
     SelectDisplay(u32),
     Session(CaptureHandle, CaptureVariant),
@@ -150,6 +154,7 @@ pub struct Framecraft {
     source_epoch: u64,
     editing_capture: Option<PathBuf>,
     editing_handle: Option<CaptureHandle>,
+    document_path: Option<PathBuf>,
     selected: Option<usize>,
     moving: Option<Annotation>,
     text_draft: Option<TextDraft>,
@@ -296,6 +301,7 @@ impl Framecraft {
             source_epoch: 0,
             editing_capture: None,
             editing_handle: None,
+            document_path: None,
             selected: None,
             moving: None,
             text_draft: None,
@@ -419,6 +425,13 @@ impl Framecraft {
         }
     }
     fn load(&mut self, ctx: egui::Context, pixels: image::RgbaImage, name: String) {
+        self.install_document(ctx, Document::from_source(pixels), name);
+        self.notify(
+            "Screenshot ready. Copy it, save it, or add an annotation.",
+            false,
+        );
+    }
+    fn install_document(&mut self, ctx: egui::Context, doc: Document, name: String) {
         self.page = Page::Editor;
         self.fresh_capture = false;
         self.colour_dialog = None;
@@ -430,23 +443,14 @@ impl Framecraft {
         self.colour_before = None;
         self.editing_capture = None;
         self.editing_handle = None;
+        self.document_path = None;
         self.selected = None;
         self.moving = None;
         self.selecting_display = None;
         self.freehand.clear();
         self.flat_texture = None;
-        self.source_texture = Some(texture(&ctx, "source", &pixels));
-        self.doc = Some(Document {
-            source: pixels,
-            crop: None,
-            annotations: vec![],
-            style: Style {
-                padding: 0,
-                radius: 0,
-                shadow: false,
-                ..Style::default()
-            },
-        });
+        self.source_texture = Some(texture(&ctx, "source", &doc.source));
+        self.doc = Some(doc);
         self.name = name;
         self.undo.clear();
         self.redo.clear();
@@ -456,10 +460,6 @@ impl Framecraft {
         self.drag = None;
         self.changed();
         self.saved_revision = self.revision;
-        self.notify(
-            "Screenshot ready. Copy it, save it, or add an annotation.",
-            false,
-        );
     }
     fn start_job<F>(&mut self, ctx: &egui::Context, label: &str, f: F)
     where
@@ -650,7 +650,12 @@ impl Framecraft {
         }
     }
     fn open_path(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.request(ctx, Pending::Open(path));
+        let action = if document_io::is_document_path(&path) {
+            Pending::OpenDocument(path)
+        } else {
+            Pending::Open(path)
+        };
+        self.request(ctx, action);
     }
     fn open_path_now(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.session.pause();
@@ -807,6 +812,18 @@ impl Framecraft {
             },
         );
     }
+    fn finish_editor_save(&mut self, ctx: &egui::Context, revision: u64) {
+        if revision != self.revision {
+            return;
+        }
+        self.saved_revision = revision;
+        self.fresh_capture = false;
+        if std::mem::take(&mut self.continue_after_save) {
+            if let Some(action) = self.pending.take() {
+                self.execute(ctx, action);
+            }
+        }
+    }
     fn poll(&mut self, ctx: &egui::Context) {
         let completed = self.job.as_ref().and_then(|j| match j.rx.try_recv() {
             Ok(r) => Some(r),
@@ -862,6 +879,10 @@ impl Framecraft {
                     self.saved_revision = self.revision;
                 }
                 Ok(Outcome::Loaded(pixels, name)) => self.load(ctx.clone(), pixels, name),
+                Ok(Outcome::DocumentOpened(doc, path)) => self.receive_document(ctx, doc, path),
+                Ok(Outcome::DocumentSaved(saved, revision)) => {
+                    self.receive_document_save(ctx, saved, revision);
+                }
                 Ok(Outcome::Captured(Some(pixels))) => {
                     self.last_capture = None;
                     self.load(ctx.clone(), pixels, "New capture".into());
@@ -896,17 +917,10 @@ impl Framecraft {
                 Ok(Outcome::Captured(None)) => self.notify("Capture cancelled.", false),
                 Ok(Outcome::Direct(capture)) => self.receive_direct_capture(ctx, capture),
                 Ok(Outcome::Exported(path, revision)) => {
-                    if revision == self.revision {
-                        self.saved_revision = revision;
-                        self.fresh_capture = false;
-                    }
                     self.session.refresh_variants();
                     self.notify(format!("Saved {}", path.display()), false);
-                    if self.continue_after_save && revision == self.revision {
-                        self.continue_after_save = false;
-                        if let Some(action) = self.pending.take() {
-                            self.execute(ctx, action);
-                        }
+                    if self.document_path.is_none() {
+                        self.finish_editor_save(ctx, revision);
                     }
                 }
                 Ok(Outcome::DragReady(file, revision, preview, label)) => {
@@ -1082,7 +1096,9 @@ impl Framecraft {
         } else if take(cmd, egui::Key::O) {
             self.open(ctx);
         } else if take(cmd, egui::Key::S) {
-            if self.editing_capture.is_some() {
+            if self.document_path.is_some() {
+                self.save_document(ctx, false);
+            } else if self.editing_capture.is_some() {
                 self.save_edited_copy(ctx);
             } else {
                 self.export(ctx, false);
@@ -1125,6 +1141,7 @@ impl Framecraft {
         self.preview_texture = None;
         self.editing_capture = None;
         self.editing_handle = None;
+        self.document_path = None;
         self.selected = None;
         self.moving = None;
         self.drag = None;
@@ -1420,10 +1437,26 @@ impl Framecraft {
                             if icon_enabled(ui,self.editor_mutation_allowed(),"Close screenshot",Icon::Close).clicked(){self.request(ctx,Pending::CloseScreenshot);}
                             let ready = self.handoff_ready() && self.editor_mutation_allowed();
                             if icon_enabled(ui,ready,"Copy image",Icon::Copy).clicked() { self.export(ctx, true); }
+                            if self.editing_capture.is_none() && self.selecting_display.is_none()
+                                && icon_enabled(ui,self.editor_mutation_allowed(),"Save Document",Icon::Save)
+                                    .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
+                                    .clicked()
+                            {
+                                self.save_document(ctx, false);
+                            }
                             if icon_enabled(ui,ready,"Save PNG…",Icon::Save).clicked() { self.export(ctx, false); }
                             if self.editing_capture.is_some() && ui.add_enabled(ready, egui::Button::new("Save Edited Copy")).clicked() { self.save_edited_copy(ctx); }
                             ui.add_enabled_ui(self.editor_mutation_allowed(), |ui| {
                                 ui.menu_button("More Actions", |ui| {
+                                    if ui.button("Open Document…").clicked() { ui.close_menu(); self.choose_document(ctx); }
+                                    if self.document_path.is_some()
+                                        && ui.button("Save Document As…")
+                                            .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
+                                            .clicked()
+                                    {
+                                        ui.close_menu();
+                                        self.save_document(ctx, true);
+                                    }
                                     if ui.add_enabled(self.ocr_job.is_none(), egui::Button::new("Copy Text…")).clicked() { ui.close_menu(); self.recognise(ctx); }
                                     if ui.add_enabled(self.handoff_ready(), egui::Button::new("Drag Image File…")).clicked() {
                                         ui.close_menu();
@@ -1819,6 +1852,21 @@ impl Framecraft {
                 {
                     self.open(ctx);
                 }
+                if ui
+                    .add_enabled_ui(self.editor_mutation_allowed(), |ui| {
+                        ui_icons::sized_button(
+                            ui,
+                            "Open Document…",
+                            Icon::Folder,
+                            false,
+                            Some(166.0),
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    self.choose_document(ctx);
+                }
             });
             ui.add_space(22.0);
             if self.quick_settings.setup_complete {
@@ -2109,6 +2157,7 @@ impl Framecraft {
     fn execute(&mut self, ctx: &egui::Context, action: Pending) {
         match action {
             Pending::Open(path) => self.open_path_now(ctx, path),
+            Pending::OpenDocument(path) => self.open_document_now(ctx, path),
             Pending::Capture(mode) => self.capture_now(ctx, mode),
             Pending::SelectDisplay(display) => self.select_session_source_now(ctx, display),
             Pending::Session(handle, variant) => {
@@ -3032,9 +3081,24 @@ impl Framecraft {
         }
         if self.pending.is_some() && !self.closing {
             egui::Window::new("Save this screenshot before closing?").collapsible(false).resizable(false).show(ctx,|ui| {
-                ui.label("Copying does not save a file. Save a PNG, discard this unsaved result, or cancel to keep editing.");
-                ui.add_enabled_ui(self.job.is_none(),|ui| {ui.horizontal(|ui| {
-                    if ui.button("Save PNG…").clicked() {self.continue_after_save=true;if self.editing_capture.is_some(){self.save_edited_copy(ctx);}else{self.export(ctx,false);}}
+                ui.label("Keep this revision before leaving the editor.");
+                ui.add_enabled_ui(self.job.is_none(),|ui| {ui.horizontal_wrapped(|ui| {
+                    if self.can_save_document()
+                        && ui.button("Save Document")
+                            .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
+                            .clicked()
+                    {
+                        self.continue_after_save = true;
+                        self.save_document(ctx, false);
+                    }
+                    if self.document_path.is_none() && ui.button("Save PNG…").clicked() {
+                        self.continue_after_save = true;
+                        if self.editing_capture.is_some() {
+                            self.save_edited_copy(ctx);
+                        } else {
+                            self.export(ctx,false);
+                        }
+                    }
                     if ui.button("Discard changes").clicked() {self.continue_after_save=false;if let Some(action)=self.pending.take(){self.execute(ctx,action);}}
                     if ui.button("Cancel").clicked() {self.pending=None;self.continue_after_save=false;}
                 });});
@@ -3149,7 +3213,7 @@ impl Framecraft {
                     ui.strong("Screenshot commands");
                     ui.label(RichText::new("While Framecraft is the active application").small().color(MUTED));
                     egui::Grid::new("capture-shortcut-reference").num_columns(2).spacing([32.0, 6.0]).show(ui, |ui| {
-                        for (action, key) in [("Capture Area", "Command + Option + 4"), ("Capture Window", "Command + Option + 5"), ("Capture Screen", "Command + Option + 3"), ("Open Image", "Command + O"), ("Save PNG", "Command + S"), ("Copy Image", "Command + Shift + C")] {
+                        for (action, key) in [("Capture Area", "Command + Option + 4"), ("Capture Window", "Command + Option + 5"), ("Capture Screen", "Command + Option + 3"), ("Open Image", "Command + O"), ("Save document or PNG", "Command + S"), ("Copy Image", "Command + Shift + C")] {
                             ui.label(action); ui.label(key); ui.end_row();
                         }
                     });

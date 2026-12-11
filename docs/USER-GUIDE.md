@@ -91,7 +91,15 @@ Choose **Text**, click the image where the label should start, then type into th
 
 Opaque redactions render after other marks and destroy the covered pixels in the flattened export. The source image and undo history remain in memory, and the original file remains on disk. **Save edited copy** writes another PNG beside the original; a normal PNG export is also available.
 
-**Close screenshot** leaves the current editor without quitting Framecraft. A new capture or an image with unsaved edits asks for **Save**, **Discard changes** or **Cancel**. Copying the image does not save a file and does not remove this decision. Cancel or a failed/cancelled save keeps the screenshot and edits. A clean file-backed image can close directly. Closing a session image returns to session review; closing a standalone image returns to capture-ready. Discard removes in-memory work, not original or previously saved files. Quit and replacement retain their separate save guards. Saved PNGs are flattened: reopening does not restore text objects, redaction objects or undo history. There is no editable-project format in 0.3.
+**Close screenshot** leaves the current editor without quitting Framecraft. A new capture or an image with unsaved edits asks for **Save**, **Discard changes** or **Cancel**. Copying the image does not save a file and does not remove this decision. Cancel or a failed/cancelled save keeps the screenshot and edits. A clean file-backed image can close directly. Closing a session image returns to session review; closing a standalone image returns to capture-ready. Discard removes in-memory work, not original or previously saved files. Quit and replacement retain their separate save guards.
+
+## Save and reopen editable screenshots
+
+Use **Save Document** in the standalone editor to keep the source image, crop, annotations and framing in a single `.framecraft` file. Reopen it with **Open Document…** on the capture screen or under **More Actions** in the editor. The saved text and other marks can be changed again. A file can move independently of the screenshot it was created from.
+
+**Save Document** or ⌘S updates an open document. **More Actions → Save Document As…** saves the same edits under a new name. If a folder becomes unavailable, choose another location and save there. An unreadable or unsupported file leaves the current editor open.
+
+The editable file retains pixels under crops and redactions. Use **Save PNG…** to share only the rendered result. PNG export leaves editable changes pending. The editable file lives at the chosen path and can be deleted in Finder.
 
 ## Highlight, pixelate and correct a mistake
 
@@ -173,4 +181,4 @@ Framecraft holds one direct capture in memory. **Last Capture Options → Clear 
 
 Preferences live at `~/Library/Application Support/Framecraft/quick-capture.json`. Reopen Capture setup to change them. A legacy shortcut that could intercept typing or editing needs review before it can be registered. Framecraft also works from its menu bar while keys are off.
 
-For later editing, use Open Image or drop a PNG/JPEG into the app. Previous exported annotations are flattened pixels; an editable document format is planned under [#33](https://github.com/jonathan-tipper/framecraft/issues/33).
+Use **Open Document…** for an editable screenshot, or **Open Image…** to add new markup to a PNG or JPEG.
