@@ -1,6 +1,7 @@
 pub mod capture;
 #[cfg(feature = "ui")]
 pub mod desktop;
+pub mod editable_document;
 pub mod editor;
 pub mod library;
 pub mod naming;

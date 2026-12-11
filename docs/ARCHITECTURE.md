@@ -46,6 +46,8 @@ Recent-session references live under Application Support and are capped at 12. C
 
 The compositor draws arrows, rectangles, highlights, ink, text and steps; applies opaque redactions last; then crops and adds presentation styling. Preview, current-output export and OCR consume this shared rendered result. No export layer refers back to hidden source pixels. Redaction does not destroy in-memory source/undo data or retained original PNGs.
 
+Standalone `.framecraft` documents embed the source pixels and committed editor state. The [editable document ADR](decisions/0002-editable-screenshot-documents.md) records the format, save boundaries and compatibility rules.
+
 Text uses embedded Hack through `ab_glyph`. Layout is deterministic Unicode-scalar layout with explicit newlines and `?` fallback for missing glyphs, without wrapping or script shaping. Annotation bounds, arrow segments and rasterisation share geometry. Hit-testing follows visible order, with redactions first; index selection exposes obscured marks. Translation clamps a complete shape instead of distorting vertices. The UI groups user gestures into undo actions and tracks document revisions for stale-result rejection.
 
 ## OCR boundaries

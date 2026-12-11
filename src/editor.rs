@@ -7,6 +7,7 @@ use std::{borrow::Cow, path::Path, sync::OnceLock};
 
 use ab_glyph::{Font, FontRef, ScaleFont};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+use serde::{Deserialize, Serialize};
 
 pub const MAX_PIXELS: u64 = 64_000_000;
 pub const PIXELATE_MIN_BLOCK_SIZE: u32 = 2;
@@ -21,13 +22,15 @@ const MAX_FREEHAND_POINTS: usize = 10_000;
 pub const MAX_TEXT_CHARS: usize = 2_048;
 pub const MAX_TEXT_LINES: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rect {
     pub x: u32,
     pub y: u32,
@@ -135,8 +138,30 @@ pub struct Document {
     pub style: Style,
 }
 
+impl Style {
+    pub(crate) fn unframed() -> Self {
+        Self {
+            padding: 0,
+            radius: 0,
+            shadow: false,
+            ..Self::default()
+        }
+    }
+}
+
+impl Document {
+    pub fn from_source(source: RgbaImage) -> Self {
+        Self {
+            source,
+            crop: None,
+            annotations: Vec::new(),
+            style: Style::unframed(),
+        }
+    }
+}
+
 /// Validate dimensions before allocating a pixel buffer.
-fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
     if width == 0 || height == 0 {
         return Err("Images and crops must have non-zero dimensions.".into());
     }
@@ -346,6 +371,11 @@ fn validate_annotations(doc: &Document) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_document(doc: &Document) -> Result<(), String> {
+    dimensions(doc)?;
+    validate_annotations(doc)
 }
 
 /// Render annotations, then crop, then add presentation styling.
