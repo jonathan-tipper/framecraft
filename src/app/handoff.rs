@@ -1,5 +1,8 @@
 use super::*;
-use framecraft::desktop::LastCaptureStatus;
+use framecraft::{
+    desktop::LastCaptureStatus,
+    editable_document::{self, PublishedDocument},
+};
 use image::RgbaImage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,10 +11,49 @@ enum Destination {
     File,
 }
 
+#[derive(Clone)]
 enum Receipt {
     Copied,
     Saved(PathBuf),
     Failed(Destination, String),
+    Combined(CombinedReceipt),
+}
+
+#[derive(Clone)]
+struct CombinedReceipt {
+    clipboard: Result<(), String>,
+    document: Result<PublishedDocument, String>,
+}
+
+impl CombinedReceipt {
+    fn status(&self) -> LastCaptureStatus {
+        use LastCaptureStatus::*;
+        match (&self.clipboard, &self.document) {
+            (Ok(()), Ok(saved)) if saved.directory_sync_error.is_none() => CopiedAndSaved,
+            (Ok(()), Ok(_)) => SaveUnconfirmed,
+            (Ok(()), Err(_)) => SaveFailed,
+            (Err(_), Ok(saved)) if saved.directory_sync_error.is_none() => CopyFailed,
+            (Err(_), _) => CopyAndSaveFailed,
+        }
+    }
+
+    fn message(&self) -> String {
+        let clipboard = match &self.clipboard {
+            Ok(()) => "Copied on this Mac.".into(),
+            Err(error) => format!("Copy failed: {error}."),
+        };
+        let document = match &self.document {
+            Ok(saved) => match &saved.directory_sync_error {
+                None => format!("Editable document saved to {}.", saved.path.display()),
+                Some(error) => format!(
+                    "Editable document written to {}, but folder sync failed: {error}.",
+                    saved.path.display()
+                ),
+            },
+            Err(error) => format!("Save failed: {error}"),
+        };
+        format!("{clipboard} {document}")
+    }
 }
 
 pub(super) struct LastCapture {
@@ -22,11 +64,12 @@ pub(super) struct LastCapture {
 
 impl LastCapture {
     pub(super) fn status(&self) -> LastCaptureStatus {
-        match self.receipt {
+        match &self.receipt {
             Receipt::Copied => LastCaptureStatus::Copied,
             Receipt::Saved(_) => LastCaptureStatus::Saved,
             Receipt::Failed(Destination::Clipboard, _) => LastCaptureStatus::CopyFailed,
             Receipt::Failed(Destination::File, _) => LastCaptureStatus::SaveFailed,
+            Receipt::Combined(receipt) => receipt.status(),
         }
     }
     pub(super) fn failed(&self) -> bool {
@@ -34,8 +77,8 @@ impl LastCapture {
     }
 }
 
-/// One-off acquisition is complete. Publish exactly one chosen output, or
-/// return a cancellation without disturbing the last successful capture.
+/// Publish the selected outputs, or return a cancellation before publication
+/// without disturbing the previous capture.
 pub(super) fn finish_capture(
     placement: ThumbnailPlacement,
     pixels: Option<RgbaImage>,
@@ -57,6 +100,9 @@ pub(super) fn finish_capture(
         }
         AfterCapture::CopyAndReturn => Destination::Clipboard,
         AfterCapture::SaveAndReturn => Destination::File,
+        AfterCapture::CopyAndSaveEditable => {
+            return publish_combined(Arc::new(pixels), placement, None, settings, cancelled, copy);
+        }
     };
     publish(
         Arc::new(pixels),
@@ -97,6 +143,51 @@ fn publish(
     })
 }
 
+fn publish_combined(
+    pixels: Arc<RgbaImage>,
+    placement: ThumbnailPlacement,
+    previous: Option<CombinedReceipt>,
+    settings: &QuickCaptureSettings,
+    cancelled: &dyn Fn() -> bool,
+    copy: impl FnOnce(&RgbaImage, &dyn Fn() -> bool) -> Result<bool, String>,
+) -> Outcome {
+    if cancelled() {
+        return Outcome::Captured(None);
+    }
+    let clipboard = if previous
+        .as_ref()
+        .is_some_and(|receipt| receipt.clipboard.is_ok())
+    {
+        Ok(())
+    } else {
+        match copy(&pixels, cancelled) {
+            Ok(true) => Ok(()),
+            Ok(false) => return Outcome::Captured(None),
+            Err(error) => Err(error),
+        }
+    };
+
+    // Publish the pasteboard item before starting file I/O. Once the output
+    // phase begins, finish the independent document write and report each result.
+    let document = match previous.map(|receipt| receipt.document) {
+        Some(Ok(mut published)) => {
+            if published.directory_sync_error.is_some() {
+                published.retry_directory_sync();
+            }
+            Ok(published)
+        }
+        _ => quick_capture::save_editable_capture(&pixels, settings),
+    };
+    Outcome::Direct(LastCapture {
+        pixels,
+        placement,
+        receipt: Receipt::Combined(CombinedReceipt {
+            clipboard,
+            document,
+        }),
+    })
+}
+
 pub(super) fn show_editor(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -110,6 +201,13 @@ impl Framecraft {
             Receipt::Copied => "Copied on this Mac. Paste into your app.".into(),
             Receipt::Saved(path) => format!("Saved {}", path.display()),
             Receipt::Failed(_, error) => format!("{label}: {error}. Choose Retry Last Output, or Edit Last Capture to save the image manually."),
+            Receipt::Combined(receipt) => {
+                let mut message = receipt.message();
+                if capture.failed() {
+                    message.push_str(" Choose Retry Last Output or Edit Last Capture.");
+                }
+                message
+            }
         };
         if self.quick_settings.show_thumbnail {
             if let Err(error) = self
@@ -146,6 +244,22 @@ impl Framecraft {
         let Some(last) = &self.last_capture else {
             return;
         };
+        if let Receipt::Combined(CombinedReceipt {
+            document: Ok(saved),
+            ..
+        }) = &last.receipt
+        {
+            let path = saved.path.clone();
+            let pixels = last.pixels.clone();
+            self.start_job(ctx, "Opening last editable capture…", move || {
+                Ok(match editable_document::open(&path) {
+                    Ok(doc) => Outcome::DocumentOpened(doc, path),
+                    Err(error) => Outcome::RecoveredLastCapture(pixels, error),
+                })
+            });
+            show_editor(ctx);
+            return;
+        }
         let path = match &last.receipt {
             Receipt::Saved(path) => Some(path.as_path()),
             _ => None,
@@ -175,9 +289,10 @@ impl Framecraft {
         let Some(last) = &self.last_capture else {
             return;
         };
-        let Receipt::Failed(destination, _) = last.receipt else {
+        if !last.failed() {
             return;
-        };
+        }
+        let receipt = last.receipt.clone();
         let pixels = last.pixels.clone();
         let placement = last.placement;
         let settings = self.quick_settings.clone();
@@ -185,14 +300,22 @@ impl Framecraft {
         self.capture_cancel = Some(cancel.clone());
         self.thumbnail.hide();
         self.start_job(ctx, "Retrying the last output…", move || {
-            Ok(publish(
-                pixels,
-                placement,
-                destination,
-                &settings,
-                &|| cancel.load(Ordering::Acquire),
-                framecraft::native_handoff::copy_image_local,
-            ))
+            let cancelled = || cancel.load(Ordering::Acquire);
+            let copy = framecraft::native_handoff::copy_image_local;
+            Ok(match receipt {
+                Receipt::Failed(destination, _) => {
+                    publish(pixels, placement, destination, &settings, &cancelled, copy)
+                }
+                Receipt::Combined(receipt) => publish_combined(
+                    pixels,
+                    placement,
+                    Some(receipt),
+                    &settings,
+                    &cancelled,
+                    copy,
+                ),
+                Receipt::Copied | Receipt::Saved(_) => unreachable!("retry requires a failure"),
+            })
         });
     }
 }
@@ -247,6 +370,7 @@ mod tests {
             AfterCapture::Save,
             AfterCapture::CopyAndReturn,
             AfterCapture::SaveAndReturn,
+            AfterCapture::CopyAndSaveEditable,
         ] {
             let mut app = fixture(&ctx, root.path(), mode);
             // An injected permission result and no native window keep this
@@ -456,5 +580,227 @@ mod tests {
             "Edit Last Capture must not point at an older raw image"
         );
         assert_eq!(app.doc.as_ref().unwrap().source, capture_pixels(2));
+    }
+
+    #[test]
+    fn combined_mode_copies_before_writing_and_reopens_the_same_editable_file() {
+        use framecraft::editable_document;
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx, root.path(), AfterCapture::CopyAndSaveEditable);
+        let revision = app.revision;
+        let pixels = capture_pixels(41);
+        let result = finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(pixels.clone()),
+            &app.quick_settings,
+            &|| false,
+            |selected, _| {
+                assert_eq!(selected, &pixels);
+                assert_eq!(root.path().read_dir().unwrap().count(), 0);
+                Ok(true)
+            },
+        );
+        complete(&ctx, &mut app, result);
+        assert_eq!(app.revision, revision);
+        assert!(app.fresh_capture);
+        assert_eq!(
+            app.last_capture.as_ref().unwrap().status(),
+            LastCaptureStatus::CopiedAndSaved
+        );
+        let path = root
+            .path()
+            .read_dir()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(document_io::is_document_path(&path));
+        assert_eq!(editable_document::open(&path).unwrap().source, pixels);
+
+        app.edit_last_capture(&ctx);
+        let pending = app.pending.take().unwrap();
+        app.execute(&ctx, pending);
+        let wait_until_opened = |app: &mut Framecraft| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.job.is_some() {
+                app.poll(&ctx);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        wait_until_opened(&mut app);
+        assert_eq!(app.document_path.as_ref(), Some(&path));
+        assert_eq!(app.doc.as_ref().unwrap().source, pixels);
+        assert!(!app.fresh_capture);
+
+        std::fs::remove_file(&path).unwrap();
+        app.edit_last_capture(&ctx);
+        wait_until_opened(&mut app);
+        assert!(app.error && app.status.contains("retained original"));
+        assert_eq!(app.doc.as_ref().unwrap().source, pixels);
+        assert!(app.fresh_capture && app.document_path.is_none());
+    }
+
+    #[test]
+    fn combined_cancellation_preserves_the_previous_output() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = fixture(&ctx, root.path(), AfterCapture::CopyAndSaveEditable);
+        let first = finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(capture_pixels(1)),
+            &app.quick_settings,
+            &|| false,
+            |_, _| Ok(true),
+        );
+        complete(&ctx, &mut app, first);
+        let cancelled = finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(capture_pixels(2)),
+            &app.quick_settings,
+            &|| false,
+            |_, _| Ok(false),
+        );
+        complete(&ctx, &mut app, cancelled);
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+        assert_eq!(
+            app.last_capture.as_ref().unwrap().pixels.as_ref(),
+            &capture_pixels(1)
+        );
+
+        let next = finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(capture_pixels(3)),
+            &app.quick_settings,
+            &|| false,
+            |pixels, _| {
+                assert_eq!(pixels, &capture_pixels(3));
+                Ok(true)
+            },
+        );
+        complete(&ctx, &mut app, next);
+        assert_eq!(root.path().read_dir().unwrap().count(), 2);
+        assert_eq!(
+            app.last_capture.as_ref().unwrap().pixels.as_ref(),
+            &capture_pixels(3)
+        );
+    }
+
+    fn record(result: Outcome) -> LastCapture {
+        let Outcome::Direct(capture) = result else {
+            panic!("Expected a direct capture")
+        };
+        capture
+    }
+
+    fn retry_combined(
+        capture: LastCapture,
+        settings: &QuickCaptureSettings,
+        copy: impl FnOnce(&RgbaImage, &dyn Fn() -> bool) -> Result<bool, String>,
+    ) -> LastCapture {
+        let Receipt::Combined(receipt) = capture.receipt else {
+            panic!("Expected separate copy and save results");
+        };
+        record(publish_combined(
+            capture.pixels,
+            capture.placement,
+            Some(receipt),
+            settings,
+            &|| false,
+            copy,
+        ))
+    }
+
+    #[test]
+    fn combined_save_failure_retries_only_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let folder = root.path().join("missing");
+        let app = fixture(&ctx, &folder, AfterCapture::CopyAndSaveEditable);
+        let first = record(finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(capture_pixels(12)),
+            &app.quick_settings,
+            &|| false,
+            |_, _| Ok(true),
+        ));
+        assert_eq!(first.status(), LastCaptureStatus::SaveFailed);
+        std::fs::create_dir(&folder).unwrap();
+        let saved = retry_combined(first, &app.quick_settings, |_, _| {
+            panic!("An independent save retry would overwrite a newer clipboard item")
+        });
+        assert_eq!(saved.status(), LastCaptureStatus::CopiedAndSaved);
+        assert_eq!(folder.read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn combined_copy_failure_retries_only_the_clipboard() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let app = fixture(&ctx, root.path(), AfterCapture::CopyAndSaveEditable);
+        let first = record(finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(capture_pixels(55)),
+            &app.quick_settings,
+            &|| false,
+            |_, _| Err("Pasteboard unavailable".into()),
+        ));
+        assert_eq!(first.status(), LastCaptureStatus::CopyFailed);
+        let path = root
+            .path()
+            .read_dir()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let bytes = std::fs::read(&path).unwrap();
+        let saved = retry_combined(first, &app.quick_settings, |pixels, _| {
+            assert_eq!(pixels, &capture_pixels(55));
+            Ok(true)
+        });
+        assert_eq!(saved.status(), LastCaptureStatus::CopiedAndSaved);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn published_document_with_sync_warning_retries_the_same_path() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let app = fixture(&ctx, root.path(), AfterCapture::CopyAndSaveEditable);
+        let mut first = record(finish_capture(
+            ThumbnailPlacement::Unavailable,
+            Some(capture_pixels(9)),
+            &app.quick_settings,
+            &|| false,
+            |_, _| Ok(true),
+        ));
+        let Receipt::Combined(CombinedReceipt {
+            document: Ok(saved),
+            ..
+        }) = &mut first.receipt
+        else {
+            panic!("The document should already be published")
+        };
+        let path = saved.path.clone();
+        saved.directory_sync_error = Some("Injected directory sync failure".into());
+        assert_eq!(first.status(), LastCaptureStatus::SaveUnconfirmed);
+        let checked = retry_combined(first, &app.quick_settings, |_, _| {
+            panic!("Sync retry touched the clipboard")
+        });
+        let Receipt::Combined(CombinedReceipt {
+            document: Ok(saved),
+            ..
+        }) = &checked.receipt
+        else {
+            panic!("The published document should remain available")
+        };
+        assert_eq!(saved.path, path);
+        assert_eq!(checked.status(), LastCaptureStatus::CopiedAndSaved);
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
     }
 }
