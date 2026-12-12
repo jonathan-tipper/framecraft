@@ -212,4 +212,11 @@ Checks ran on macOS 26.6.2 (25G83), arm64, with Rust 1.95.0. The editable docume
 - The locked all-targets suite passed 217 tests and skipped 5 opt-in tests. The no-UI suite passed 145 tests and skipped 4. Formatting and strict Clippy passed in both configurations.
 - The v1 fixture preserved every source byte. The editor-round-trip test restored the crop and original text label in a fresh editor instance, then saved a revision after PNG export. File tests rejected damaged records, preserved prior data on failure and checked collision-safe names.
 - Combined output tests verified copy before file publication, cancellation, successive grabs, recovery when a saved file is missing, and retries for each failed action and for a published file with an injected directory-sync error.
-- The native private-pasteboard test passed. A separate AppKit process inserted the synthetic image at the original rich-text caret and checked its pixels. The native demo launched. The desktop inspection session expired and the shell lacked Accessibility access, leaving the full desktop selector, immediate paste and manual file-dialog round trip to verify.
+- The native private-pasteboard test passed. A separate AppKit process inserted the synthetic image at the original rich-text caret and checked its pixels.
+
+### Installed Mac checks · 12 December 2026
+
+- On the Apple silicon build from `00ce79f`, saved a cropped and annotated synthetic screenshot, quit Framecraft and reopened it via **Open Document…**. The 962 × 541 crop and text survived. Changed the existing label, exported a PNG and confirmed **Unsaved edits** remained until **Save Document**. The v1 file retained the 1120 × 700 source.
+- The tester reported success with the desktop shortcut and paste after renewing Screen Recording access. The temporary capture folder was empty on inspection, so the file from that specific selection could not be checked independently.
+- A separate local test used the combined capture handler with a 7 × 3 RGBA fixture and a private macOS pasteboard. The clipboard was populated before file publication. A second AppKit process pasted the image at the original caret. Its pixels matched the pasteboard, and decoding the single saved `.framecraft` file reproduced the same RGBA bytes. The installed app opened that file as an editable document after relaunch.
+- The partial failure and retry checks used automated tests. The live desktop check did not simulate a missing folder or a clipboard failure.
