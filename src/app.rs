@@ -81,6 +81,7 @@ enum Outcome {
     Captured(Option<image::RgbaImage>),
     AutoSaved(image::RgbaImage, Result<PathBuf, String>),
     Direct(handoff::LastCapture),
+    RecoveredLastCapture(Arc<image::RgbaImage>, String),
     Exported(PathBuf, u64),
     DragReady(output::DragFile, Option<u64>, image::RgbaImage, String),
     Revealed,
@@ -529,6 +530,10 @@ impl Framecraft {
             AfterCapture::CopyAndReturn => {
                 "Press Command + V in that app to paste the selection.".into()
             }
+            AfterCapture::CopyAndSaveEditable => format!(
+                "Press Command + V to paste while the editable document saves to {}.",
+                self.quick_settings.destination.display()
+            ),
         };
         self.notify(format!("Switch to another app and press {}. Drag to capture or press Escape to cancel. {output} Reopen Capture setup from the menu bar to make changes.", self.quick_settings.shortcut_label()), false);
     }
@@ -916,6 +921,14 @@ impl Framecraft {
                 }
                 Ok(Outcome::Captured(None)) => self.notify("Capture cancelled.", false),
                 Ok(Outcome::Direct(capture)) => self.receive_direct_capture(ctx, capture),
+                Ok(Outcome::RecoveredLastCapture(pixels, error)) => {
+                    self.load(ctx.clone(), pixels.as_ref().clone(), "Last capture".into());
+                    self.fresh_capture = true;
+                    self.notify(
+                        format!("Could not reopen the saved document: {error}. The retained original is open. Choose Save Document to keep it."),
+                        true,
+                    );
+                }
                 Ok(Outcome::Exported(path, revision)) => {
                     self.session.refresh_variants();
                     self.notify(format!("Saved {}", path.display()), false);

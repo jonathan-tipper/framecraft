@@ -204,3 +204,19 @@ Keep the related GitHub issues open until their remaining criteria have evidence
 The beta preserves a fixed display-region adapter. [The targeting ADR](decisions/0001-capture-targeting.md) records why stable source/window migration remains open. Session renaming requires hard links; unsupported filesystems fail without deleting the original. Local atomic replacement, fsync and file locking are the supported storage contract.
 
 Use [TESTING.md](TESTING.md) to extend this record. Record failures and unperformed checks alongside passes; do not infer completion from feature implementation. Version 0.2's historical Linux evidence remains in Git history.
+
+## Editable documents and combined capture · 11 December 2026
+
+Checks ran on macOS 26.6.2 (25G83), arm64, with Rust 1.95.0. The editable document change is in [PR #43](https://github.com/jonathan-tipper/framecraft/pull/43). The combined setting is tracked in [#42](https://github.com/jonathan-tipper/framecraft/issues/42).
+
+- The locked all-targets suite passed 217 tests and skipped 5 opt-in tests. The no-UI suite passed 145 tests and skipped 4. Formatting and strict Clippy passed in both configurations.
+- The v1 fixture preserved every source byte. The editor-round-trip test restored the crop and original text label in a fresh editor instance, then saved a revision after PNG export. File tests rejected damaged records, preserved prior data on failure and checked collision-safe names.
+- Combined output tests verified copy before file publication, cancellation, successive grabs, recovery when a saved file is missing, and retries for each failed action and for a published file with an injected directory-sync error.
+- The native private-pasteboard test passed. A separate AppKit process inserted the synthetic image at the original rich-text caret and checked its pixels.
+
+### Installed Mac checks · 12 December 2026
+
+- On the Apple silicon build from `00ce79f`, saved a cropped and annotated synthetic screenshot, quit Framecraft and reopened it via **Open Document…**. The 962 × 541 crop and text survived. Changed the existing label, exported a PNG and confirmed **Unsaved edits** remained until **Save Document**. The v1 file retained the 1120 × 700 source.
+- The tester reported success with the desktop shortcut and paste after renewing Screen Recording access. The temporary capture folder was empty on inspection, so the file from that specific selection could not be checked independently.
+- A separate local test used the combined capture handler with a 7 × 3 RGBA fixture and a private macOS pasteboard. The clipboard was populated before file publication. A second AppKit process pasted the image at the original caret. Its pixels matched the pasteboard, and decoding the single saved `.framecraft` file reproduced the same RGBA bytes. The installed app opened that file as an editable document after relaunch.
+- The partial failure and retry checks used automated tests. The live desktop check did not simulate a missing folder or a clipboard failure.

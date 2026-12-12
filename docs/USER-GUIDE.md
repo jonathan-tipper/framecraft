@@ -170,14 +170,15 @@ First launch opens **Make capture yours**. Reopen it from **Capture setup** or t
 | Save automatically, then open for optional editing | Save the original PNG and open it in the editor. Existing beta 5 preferences keep this behaviour. |
 | Copy and return | Put the region on this Mac’s clipboard. Press ⌘V at the original insertion point in an app that accepts images. |
 | Save and return | Write the original PNG to your chosen folder, retain your clipboard and continue in the source app. |
+| Copy and save editable document | Paste the screenshot in the source app while a [Framecraft document](#save-and-reopen-editable-screenshots) saves in the chosen folder. |
 
 After Finish, **Try your shortcut** explains how to test it in another app. macOS can report an exclusive registration conflict. Some utilities use shared shortcuts that macOS accepts for both apps. If a shortcut changes the other utility’s behaviour, choose a different combination or **Use menu bar only**.
 
-Both direct modes offer an optional thumbnail. If Framecraft cannot identify the capture display, use **Edit Last Capture…** in the menu bar. This is the normal route for an area or window grab with multiple displays. Opening the retained image can prompt about an unsaved edit.
+The direct modes offer an optional thumbnail. If Framecraft cannot identify the capture display, use **Edit Last Capture…** in the menu bar. This is the normal route for an area or window grab with multiple displays. Opening the retained image can prompt about an unsaved edit.
 
-Framecraft holds one direct capture in memory. **Last Capture Options → Clear Last Capture** or quitting releases it. Files and content already copied to the pasteboard have their own lifetimes. If direct output fails, the menu bar icon shows **Copy failed** or **Save failed**. Choose **Last Capture Options → Retry Last Output** or **Edit Last Capture…** to recover it. For a failed folder write, repair the destination or open the image and use **Save PNG…**.
+Framecraft holds one direct capture in memory. **Last Capture Options → Clear Last Capture** or quitting releases it. Files and content already copied to the pasteboard have their own lifetimes. If direct output needs attention, the menu bar icon identifies the affected action. Choose **Last Capture Options → Retry Last Output** or **Edit Last Capture…** to recover it. For a failed folder write, repair the destination or open the image and save it manually. In the combined mode, retry resumes only the action that needs attention. When the editable document has been saved, **Edit Last Capture…** opens that file.
 
-**Copy and return** requests a host-only macOS pasteboard. It excludes that write from Universal Clipboard. An explicit copy from the editor uses the ordinary system clipboard, which can participate in Apple’s Universal Clipboard if enabled. Local clipboard managers and receiving apps can retain their own copies. [Apple Universal Clipboard](https://support.apple.com/en-gb/102430)
+**Copy and return** and **Copy and save editable document** use a host-only macOS pasteboard. Those writes stay outside Universal Clipboard. An explicit copy from the editor uses the ordinary system clipboard, which can participate in Apple’s Universal Clipboard if enabled. Local clipboard managers and receiving apps can retain their own copies. [Apple Universal Clipboard](https://support.apple.com/en-gb/102430)
 
 Preferences live at `~/Library/Application Support/Framecraft/quick-capture.json`. Reopen Capture setup to change them. A legacy shortcut that could intercept typing or editing needs review before it can be registered. Framecraft also works from its menu bar while keys are off.
 

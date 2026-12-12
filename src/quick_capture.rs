@@ -1,5 +1,6 @@
 //! First-run preferences and collision-safe output for one-off screenshots.
 
+use crate::editable_document::{self, PublishedDocument};
 use crate::settings::{canonical_key, display_shortcut, ShortcutParts, ShortcutSettings};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
@@ -18,13 +19,26 @@ pub enum AfterCapture {
     Save,
     CopyAndReturn,
     SaveAndReturn,
+    CopyAndSaveEditable,
 }
 impl AfterCapture {
     pub fn stays_in_source(self) -> bool {
-        matches!(self, Self::CopyAndReturn | Self::SaveAndReturn)
+        matches!(
+            self,
+            Self::CopyAndReturn | Self::SaveAndReturn | Self::CopyAndSaveEditable
+        )
     }
     pub fn saves_file(self) -> bool {
-        matches!(self, Self::Save | Self::SaveAndReturn)
+        matches!(
+            self,
+            Self::Save | Self::SaveAndReturn | Self::CopyAndSaveEditable
+        )
+    }
+    pub fn file_extension(self) -> &'static str {
+        match self {
+            Self::CopyAndSaveEditable => editable_document::EXTENSION,
+            _ => "png",
+        }
     }
 }
 
@@ -285,11 +299,26 @@ pub fn save_capture_cancellable(
     if cancelled() {
         return Ok(None);
     }
+    save_capture_at_cancellable(image, settings, &current_stamp()?, cancelled)
+}
+
+/// Publish a fresh editable document from the same pixels sent to the pasteboard.
+pub fn save_editable_capture(
+    image: &RgbaImage,
+    settings: &QuickCaptureSettings,
+) -> Result<PublishedDocument, String> {
+    let stamp = current_stamp()?;
+    let path = publish_capture_at(image, settings, &stamp, CaptureFile::Editable, &|| false)?
+        .ok_or("Capture was cancelled.")?;
+    Ok(PublishedDocument::confirm(path))
+}
+
+fn current_stamp() -> Result<String, String> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "Correct the system clock before saving.")?
         .as_secs();
-    save_capture_at_cancellable(image, settings, &timestamp_utc(seconds), cancelled)
+    Ok(timestamp_utc(seconds))
 }
 
 /// UTC stamp is YYYYMMDD-HHMMSS. Injected for deterministic naming tests.
@@ -306,6 +335,28 @@ fn save_capture_at_cancellable(
     image: &RgbaImage,
     settings: &QuickCaptureSettings,
     stamp: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<PathBuf>, String> {
+    let path = publish_capture_at(image, settings, stamp, CaptureFile::Png, cancelled)?;
+    if let Some(path) = &path {
+        editable_document::sync_parent(path).map_err(|e| format!(
+            "Screenshot saved to {} but directory durability could not be confirmed: {e}. Inspect the file before retrying.",
+            path.display()
+        ))?;
+    }
+    Ok(path)
+}
+
+enum CaptureFile {
+    Png,
+    Editable,
+}
+
+fn publish_capture_at(
+    image: &RgbaImage,
+    settings: &QuickCaptureSettings,
+    stamp: &str,
+    file: CaptureFile,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<PathBuf>, String> {
     settings.validate_output()?;
@@ -335,9 +386,18 @@ fn save_capture_at_cancellable(
         .prefix(".framecraft-capture-")
         .tempfile_in(&destination)
         .map_err(|e| format!("Could not save screenshot: {e}"))?;
-    image
-        .write_to(stage.as_file_mut(), image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
+    let extension = match file {
+        CaptureFile::Png => {
+            image
+                .write_to(stage.as_file_mut(), image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            "png"
+        }
+        CaptureFile::Editable => {
+            editable_document::write_capture(stage.as_file_mut(), image)?;
+            editable_document::EXTENSION
+        }
+    };
     stage.as_file().sync_all().map_err(|e| e.to_string())?;
     for sequence in 1..=9999 {
         if cancelled() {
@@ -348,12 +408,12 @@ fn save_capture_at_cancellable(
         } else {
             format!("-{sequence:04}")
         };
-        let path = destination.join(format!("{}-{stamp}{suffix}.png", settings.filename_prefix));
+        let path = destination.join(format!(
+            "{}-{stamp}{suffix}.{extension}",
+            settings.filename_prefix
+        ));
         match stage.persist_noclobber(&path) {
-            Ok(_) => {
-                fs::File::open(&destination).and_then(|f| f.sync_all()).map_err(|e| format!("Screenshot saved to {} but directory durability could not be confirmed: {e}. Inspect the file before retrying.", path.display()))?;
-                return Ok(Some(path));
-            }
+            Ok(_) => return Ok(Some(path)),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 stage = error.file;
             }
@@ -432,7 +492,13 @@ mod tests {
     fn capture_modes_round_trip_and_existing_edit_preferences_keep_their_meaning() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("quick.json");
-        for mode in ["Edit", "Save", "CopyAndReturn", "SaveAndReturn"] {
+        for mode in [
+            "Edit",
+            "Save",
+            "CopyAndReturn",
+            "SaveAndReturn",
+            "CopyAndSaveEditable",
+        ] {
             let mut fixture = serde_json::to_value(settings(directory.path())).unwrap();
             fixture["after_capture"] = mode.into();
             fixture["setup_complete"] = true.into();
@@ -447,6 +513,41 @@ mod tests {
             assert_eq!(saved["show_thumbnail"], true);
         }
     }
+    #[test]
+    fn editable_captures_use_the_same_date_and_collision_rules_as_png() {
+        let root = tempfile::tempdir().unwrap();
+        let mut preferences = settings(root.path());
+        preferences.organise_by_date = true;
+        let stamp = "20261211-101112";
+        for (number, filename) in [
+            (1, "Screenshot-20261211-101112.framecraft"),
+            (2, "Screenshot-20261211-101112-0002.framecraft"),
+        ] {
+            let pixels = RgbaImage::from_pixel(2, 2, image::Rgba([number, 20, 30, 128]));
+            let path =
+                publish_capture_at(&pixels, &preferences, stamp, CaptureFile::Editable, &|| {
+                    false
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(path, root.path().join("2026-12-11").join(filename));
+            let reopened = editable_document::open(&path).unwrap();
+            assert_eq!(reopened.source, pixels);
+            assert_eq!(crate::editor::render(&reopened).unwrap(), pixels);
+        }
+        let first = root
+            .path()
+            .join("2026-12-11/Screenshot-20261211-101112.framecraft");
+        assert_eq!(
+            editable_document::open(&first)
+                .unwrap()
+                .source
+                .get_pixel(0, 0)
+                .0[0],
+            1
+        );
+    }
+
     #[test]
     fn settings_round_trip_without_touching_session_preferences() {
         let directory = tempfile::tempdir().unwrap();

@@ -187,22 +187,40 @@ pub enum SaveMode {
     Replace,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PublishedDocument {
     pub path: PathBuf,
     pub directory_sync_error: Option<String>,
 }
 impl PublishedDocument {
     pub(crate) fn confirm(path: PathBuf) -> Self {
-        let directory_sync_error = File::open(directory(&path))
-            .and_then(|file| file.sync_all())
-            .err()
-            .map(|err| err.to_string());
+        let directory_sync_error = sync_parent(&path).err().map(|err| err.to_string());
         Self {
             path,
             directory_sync_error,
         }
     }
+
+    pub fn retry_directory_sync(&mut self) {
+        self.directory_sync_error = fs::metadata(&self.path)
+            .and_then(|metadata| {
+                if metadata.is_file() {
+                    sync_parent(&self.path)
+                } else {
+                    Err(std::io::Error::other("The saved document has moved."))
+                }
+            })
+            .err()
+            .map(|err| err.to_string());
+    }
+}
+
+pub(crate) fn sync_parent(path: &Path) -> std::io::Result<()> {
+    File::open(directory(path))?.sync_all()
+}
+
+pub(crate) fn write_capture(file: &mut File, source: &RgbaImage) -> Result<(), String> {
+    write_v1(file, source, None, &[], &Style::unframed())
 }
 
 pub fn save(doc: &Document, path: &Path, mode: SaveMode) -> Result<PublishedDocument, String> {

@@ -188,9 +188,9 @@ impl SetupDraft {
                             ui.strong("Example path");
                             let mut path = self.settings.destination.clone();
                             if self.settings.organise_by_date { path.push("2026-11-08"); }
-                            path.push(format!("{}-20261108-142233.png", self.settings.filename_prefix));
+                            path.push(format!("{}-20261108-142233.{}", self.settings.filename_prefix, self.settings.after_capture.file_extension()));
                             ui.label(path.display().to_string());
-                            ui.label("Dates and timestamps use UTC. A collision suffix keeps existing files safe. Folder and prefix also prefill Save PNG.");
+                            ui.label("Dates and timestamps use UTC. A collision suffix keeps existing files safe. Folder and prefix also prefill editor saves.");
                         }
                         _ => {
                             ui.heading("What happens after capture?");
@@ -205,6 +205,11 @@ impl SetupDraft {
                             ui.radio_value(&mut self.settings.after_capture, AfterCapture::SaveAndReturn, "Save and return");
                             if self.settings.after_capture == AfterCapture::SaveAndReturn {
                                 ui.label(format!("Stay in your app. PNGs go to {}.", self.settings.destination.display()));
+                            }
+                            ui.radio_value(&mut self.settings.after_capture, AfterCapture::CopyAndSaveEditable, "Copy and save editable document");
+                            if self.settings.after_capture == AfterCapture::CopyAndSaveEditable {
+                                ui.label(format!("Paste on this Mac while your editable document saves to {}.", self.settings.destination.display()));
+                                ui.label("Editable documents keep the original pixels, including areas later cropped or redacted.");
                             }
                             if self.settings.after_capture.stays_in_source() {
                                 ui.checkbox(&mut self.settings.show_thumbnail, "Show a thumbnail after capture");

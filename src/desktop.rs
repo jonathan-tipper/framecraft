@@ -30,8 +30,11 @@ pub enum DesktopState {
 pub enum LastCaptureStatus {
     Copied,
     Saved,
+    CopiedAndSaved,
     CopyFailed,
     SaveFailed,
+    SaveUnconfirmed,
+    CopyAndSaveFailed,
 }
 
 impl LastCaptureStatus {
@@ -39,15 +42,21 @@ impl LastCaptureStatus {
         match self {
             Self::Copied => "Copied on this Mac",
             Self::Saved => "Saved to file",
+            Self::CopiedAndSaved => "Copied and saved",
             Self::CopyFailed => "Copy failed",
             Self::SaveFailed => "Save failed",
+            Self::SaveUnconfirmed => "Save needs checking",
+            Self::CopyAndSaveFailed => "Copy and save need attention",
         }
     }
 
     pub fn status_item_title(self) -> Option<&'static str> {
         match self {
-            Self::CopyFailed | Self::SaveFailed => Some(self.label()),
-            Self::Copied | Self::Saved => None,
+            Self::CopyFailed
+            | Self::SaveFailed
+            | Self::SaveUnconfirmed
+            | Self::CopyAndSaveFailed => Some(self.label()),
+            Self::Copied | Self::Saved | Self::CopiedAndSaved => None,
         }
     }
 }
@@ -942,6 +951,9 @@ mod tests {
             Some(Copied),
             Some(SaveFailed),
             Some(Saved),
+            Some(CopiedAndSaved),
+            Some(SaveUnconfirmed),
+            Some(CopyAndSaveFailed),
             Some(CopyFailed),
             None,
         ];
@@ -953,6 +965,9 @@ mod tests {
                 None,
                 Some("Save failed"),
                 None,
+                None,
+                Some("Save needs checking"),
+                Some("Copy and save need attention"),
                 Some("Copy failed"),
                 None
             ]
