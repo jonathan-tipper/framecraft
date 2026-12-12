@@ -9,6 +9,32 @@ use ab_glyph::{Font, FontRef, ScaleFont};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+/// Fit within both limits without stretching, enlarging or cloning a full source before resizing.
+pub fn fit_preview(pixels: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let (w, h) = pixels.dimensions();
+    if w <= width && h <= height {
+        return pixels.clone();
+    }
+    let scale = (width as f64 / w as f64).min(height as f64 / h as f64);
+    let fit = |side: u32| ((side as f64 * scale).round() as u32).max(1);
+    image::imageops::thumbnail(pixels, fit(w), fit(h))
+}
+
+#[test]
+fn previews_preserve_aspect_ratio_and_never_upscale() {
+    for (w, h, size) in [
+        (800, 400, (320, 160)),
+        (400, 800, (100, 200)),
+        (1, 500, (1, 200)),
+        (12, 10, (12, 10)),
+    ] {
+        assert_eq!(
+            fit_preview(&RgbaImage::new(w, h), 320, 200).dimensions(),
+            size
+        );
+    }
+}
+
 pub const MAX_PIXELS: u64 = 64_000_000;
 pub const PIXELATE_MIN_BLOCK_SIZE: u32 = 2;
 pub const PIXELATE_MAX_BLOCK_SIZE: u32 = 128;
@@ -20,6 +46,7 @@ const REDACTION_COLOUR: Rgba<u8> = Rgba([24, 26, 32, 255]);
 const MAX_ANNOTATIONS: usize = 1_000;
 const MAX_FREEHAND_POINTS: usize = 10_000;
 pub const MAX_TEXT_CHARS: usize = 2_048;
+pub const TEXT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 8.0..=256.0;
 pub const MAX_TEXT_LINES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,7 +138,7 @@ impl Theme {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Style {
     pub padding: u32,
     pub radius: u32,
@@ -345,7 +372,7 @@ fn validate_annotations(doc: &Document) -> Result<(), String> {
             } => {
                 if !valid_point(*position)
                     || !font_size.is_finite()
-                    || !(8.0..=256.0).contains(font_size)
+                    || !TEXT_SIZE_RANGE.contains(font_size)
                     || text.trim().is_empty()
                     || text.chars().count() > MAX_TEXT_CHARS
                     || text.split('\n').count() > MAX_TEXT_LINES
@@ -1051,7 +1078,7 @@ pub fn annotation_bounds(annotation: &Annotation) -> Option<(Point, Point)> {
         } => {
             if !valid_point(*position)
                 || !font_size.is_finite()
-                || !(8.0..=256.0).contains(font_size)
+                || !TEXT_SIZE_RANGE.contains(font_size)
                 || text.chars().count() > MAX_TEXT_CHARS
                 || text.split('\n').count() > MAX_TEXT_LINES
             {

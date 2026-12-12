@@ -120,7 +120,6 @@ pub struct SessionView {
     source_hint: Option<SourceHint>,
 }
 fn thumbnail(ctx: &egui::Context, pixels: &image::RgbaImage, name: &str) -> egui::TextureHandle {
-    let pixels = image::imageops::thumbnail(pixels, 320, 200);
     ctx.load_texture(
         name,
         egui::ColorImage::from_rgba_unmultiplied(
@@ -365,7 +364,7 @@ impl SessionView {
                             framecraft::editor::load_image(
                                 &preview.folder.join(&capture.original.file),
                             )
-                            .map(|p| image::imageops::thumbnail(&p, 320, 200)),
+                            .map(|p| framecraft::editor::fit_preview(&p, 320, 200)),
                         )
                     } else {
                         None
@@ -428,7 +427,7 @@ impl SessionView {
         std::thread::spawn(move || {
             let result = handle
                 .load_variant(&variant)
-                .map(|(pixels, _)| image::imageops::thumbnail(&pixels, 320, 200));
+                .map(|(pixels, _)| framecraft::editor::fit_preview(&pixels, 320, 200));
             let _ = sender.send(LoadResult::Variant(index, variant, result));
             wake.request_repaint();
         });

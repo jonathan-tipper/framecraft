@@ -1,5 +1,7 @@
 mod document_io;
 mod handoff;
+mod history;
+use history::{Edits, History, Origin};
 mod region_picker;
 
 use crate::session_ui::{Action as SessionAction, ReviewFrame, SessionView};
@@ -54,26 +56,6 @@ enum Tool {
 enum Page {
     Session,
     Editor,
-}
-#[derive(Clone)]
-struct Edits {
-    crop: Option<Rect>,
-    annotations: Vec<Annotation>,
-    style: Style,
-}
-impl Edits {
-    fn read(d: &Document) -> Self {
-        Self {
-            crop: d.crop,
-            annotations: d.annotations.clone(),
-            style: d.style.clone(),
-        }
-    }
-    fn apply(self, d: &mut Document) {
-        d.crop = self.crop;
-        d.annotations = self.annotations;
-        d.style = self.style;
-    }
 }
 enum Outcome {
     Loaded(image::RgbaImage, String),
@@ -145,8 +127,8 @@ impl TextDraft {
             Some("Keep the label to 32 lines or fewer.")
         } else if self.text.chars().any(|c| c.is_control() && c != '\n') {
             Some("Remove tabs and other control characters. Line breaks are supported.")
-        } else if !self.size.is_finite() || !(8.0..=128.0).contains(&self.size) {
-            Some("Choose a text size from 8 to 128 pixels.")
+        } else if !self.size.is_finite() || !(editor::TEXT_SIZE_RANGE).contains(&self.size) {
+            Some("Choose a text size from 8 to 256 pixels.")
         } else {
             None
         }
@@ -158,10 +140,7 @@ pub struct Framecraft {
     session: SessionView,
     picker: Option<region_picker::Picker>,
     source_epoch: u64,
-    editing_capture: Option<PathBuf>,
-    editing_handle: Option<CaptureHandle>,
-    document_path: Option<PathBuf>,
-    disk_version: Option<framecraft::editable_document::FileRevision>,
+    origin: Origin,
     selected: Option<usize>,
     moving: Option<Annotation>,
     text_draft: Option<TextDraft>,
@@ -225,8 +204,7 @@ pub struct Framecraft {
     drag: Option<Point>,
     colour: Color32,
     stroke: f32,
-    undo: Vec<Edits>,
-    redo: Vec<Edits>,
+    history: History,
     style_before: Option<Edits>,
     status: String,
     error: bool,
@@ -306,10 +284,7 @@ impl Framecraft {
             session: SessionView::new(),
             picker: None,
             source_epoch: 0,
-            editing_capture: None,
-            editing_handle: None,
-            document_path: None,
-            disk_version: None,
+            origin: Origin::Standalone,
             selected: None,
             moving: None,
             text_draft: None,
@@ -373,8 +348,7 @@ impl Framecraft {
             drag: None,
             colour: ACCENT,
             stroke: 5.0,
-            undo: vec![],
-            redo: vec![],
+            history: History::default(),
             style_before: None,
             status: "Ready to capture. Your images stay on this Mac.".into(),
             error: false,
@@ -405,33 +379,6 @@ impl Framecraft {
         }
         self.dirty = Some(Instant::now());
     }
-    fn checkpoint(&mut self) {
-        if let Some(d) = &self.doc {
-            self.undo.push(Edits::read(d));
-            if self.undo.len() > 40 {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-    fn undo(&mut self, redo: bool) {
-        let state = if redo {
-            self.redo.pop()
-        } else {
-            self.undo.pop()
-        };
-        if let (Some(state), Some(d)) = (state, self.doc.as_mut()) {
-            if redo {
-                self.undo.push(Edits::read(d));
-            } else {
-                self.redo.push(Edits::read(d));
-            }
-            state.apply(d);
-            self.selected = None;
-            self.moving = None;
-            self.changed();
-        }
-    }
     fn load(&mut self, ctx: egui::Context, pixels: image::RgbaImage, name: String) {
         self.install_document(ctx, Document::from_source(pixels), name);
         self.notify(
@@ -449,10 +396,7 @@ impl Framecraft {
         self.block_error = None;
         self.gesture_before = None;
         self.colour_before = None;
-        self.editing_capture = None;
-        self.editing_handle = None;
-        self.document_path = None;
-        self.disk_version = None;
+        self.origin = Origin::Standalone;
         self.selected = None;
         self.moving = None;
         self.picker = None;
@@ -461,14 +405,13 @@ impl Framecraft {
         self.source_texture = Some(texture(&ctx, "source", &doc.source));
         self.doc = Some(doc);
         self.name = name;
-        self.undo.clear();
-        self.redo.clear();
+        self.history = History::default();
         self.style_before = None;
         self.preview_texture = None;
         self.preview = false;
         self.drag = None;
         self.changed();
-        self.saved_revision = self.revision;
+        self.mark_saved();
     }
     fn start_job<F>(&mut self, ctx: &egui::Context, label: &str, f: F)
     where
@@ -722,28 +665,23 @@ impl Framecraft {
         if self.job.is_some() {
             return;
         }
-        if let (Some(path), Some(doc)) = (self.editing_capture.clone(), self.doc.clone()) {
+        if let (Origin::Session { handle, .. }, Some(doc)) = (&self.origin, &self.doc) {
+            let doc = doc.clone();
             let revision = self.revision;
-            let handle = self.editing_handle.clone();
+            let handle = handle.clone();
             self.start_job(
                 ctx,
                 "Saving edited copy in the session folder...",
                 move || {
                     let output = Snapshot::current(&doc)?;
-                    let original = handle
-                        .as_ref()
-                        .map(|h| h.snapshot().map(|c| c.path))
-                        .transpose()?
-                        .unwrap_or(path);
+                    let original = handle.snapshot()?.path;
                     let saved = save_edit(&original, &output.pixels)?;
-                    if let Some(handle) = handle {
-                        handle.register_edit(&saved).map_err(|e| {
-                            format!(
-                                "PNG saved at {} but review metadata could not be updated: {e}",
-                                saved.display()
-                            )
-                        })?;
-                    }
+                    handle.register_edit(&saved).map_err(|e| {
+                        format!(
+                            "PNG saved at {} but review metadata could not be updated: {e}",
+                            saved.display()
+                        )
+                    })?;
                     Ok(Outcome::Exported(saved, revision))
                 },
             );
@@ -811,7 +749,7 @@ impl Framecraft {
         if revision != self.revision {
             return;
         }
-        self.saved_revision = revision;
+        self.mark_saved();
         self.fresh_capture = false;
         if std::mem::take(&mut self.continue_after_save) {
             if let Some(action) = self.pending.take() {
@@ -851,15 +789,14 @@ impl Framecraft {
                         .to_string_lossy()
                         .into_owned();
                     self.load(ctx.clone(), pixels, name);
-                    self.editing_capture = Some(path);
-                    self.editing_handle = Some(handle);
+                    self.origin = Origin::Session { path, handle };
                     if let Some(d) = self.doc.as_mut() {
                         d.style.padding = 0;
                         d.style.radius = 0;
                         d.style.shadow = false;
                     }
                     self.changed();
-                    self.saved_revision = self.revision;
+                    self.mark_saved();
                 }
                 Ok(Outcome::Loaded(pixels, name)) => self.load(ctx.clone(), pixels, name),
                 Ok(Outcome::DocumentOpened(doc, path, version)) => {
@@ -912,7 +849,7 @@ impl Framecraft {
                 Ok(Outcome::Exported(path, revision)) => {
                     self.session.refresh_variants();
                     self.notify(format!("Saved {}", path.display()), false);
-                    if self.document_path.is_none() {
+                    if self.origin.document_path().is_none() {
                         self.finish_editor_save(ctx, revision);
                     }
                 }
@@ -943,7 +880,7 @@ impl Framecraft {
                             texture(
                                 ctx,
                                 &format!("pack-{i}"),
-                                &image::imageops::thumbnail(&f.snapshot.pixels, 320, 180),
+                                &editor::fit_preview(&f.snapshot.pixels, 320, 180),
                             )
                         })
                         .collect();
@@ -1049,32 +986,18 @@ impl Framecraft {
             && self.drag_ready.is_none()
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.setup.is_some() {
+        if !self.editor_mutation_allowed() || ctx.wants_keyboard_input() {
             return;
         }
-        if !self.closing
-            && self.pending.is_none()
-            && self.colour_dialog.is_none()
-            && self.text_draft.is_none()
-            && self.job.is_none()
-            && !ctx.wants_keyboard_input()
-        {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
-                self.open_setup();
-            }
-            if !self.settings_open
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O))
-            {
-                self.open(ctx);
-                return;
-            }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.open_setup();
+            return;
         }
-        if !self.editor_mutation_allowed()
-            || self.page != Page::Editor
-            || self.pending.is_some()
-            || self.pack.is_some()
-            || ctx.wants_keyboard_input()
-        {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
+            self.open(ctx);
+            return;
+        }
+        if self.page != Page::Editor {
             return;
         }
         let cmd = egui::Modifiers::COMMAND;
@@ -1087,12 +1010,10 @@ impl Framecraft {
             self.capture(ctx, CaptureMode::Window);
         } else if !cfg!(target_os = "macos") && take(capture_keys, egui::Key::Num3) {
             self.capture(ctx, CaptureMode::Screen);
-        } else if take(cmd, egui::Key::O) {
-            self.open(ctx);
         } else if take(cmd, egui::Key::S) {
-            if self.document_path.is_some() {
+            if self.origin.document_path().is_some() {
                 self.save_document(ctx, false);
-            } else if self.editing_capture.is_some() {
+            } else if self.origin.session_path().is_some() {
                 self.save_edited_copy(ctx);
             } else {
                 self.export(ctx, false);
@@ -1124,7 +1045,7 @@ impl Framecraft {
         }
     }
     fn close_screenshot(&mut self) {
-        self.page = if self.editing_capture.is_some() {
+        self.page = if self.origin.session_path().is_some() {
             Page::Session
         } else {
             Page::Editor
@@ -1133,16 +1054,12 @@ impl Framecraft {
         self.source_texture = None;
         self.flat_texture = None;
         self.preview_texture = None;
-        self.editing_capture = None;
-        self.editing_handle = None;
-        self.document_path = None;
-        self.disk_version = None;
+        self.origin = Origin::Standalone;
         self.selected = None;
         self.moving = None;
         self.drag = None;
         self.freehand.clear();
-        self.undo.clear();
-        self.redo.clear();
+        self.history = History::default();
         self.tool = Tool::Select;
         self.fresh_capture = false;
         self.colour_dialog = None;
@@ -1159,204 +1076,6 @@ impl Framecraft {
             false,
         );
     }
-    fn begin_move(&mut self) {
-        self.gesture_before = self.doc.as_ref().map(Edits::read);
-        self.gesture_was_saved = self.saved_revision == self.revision;
-    }
-    fn finish_move(&mut self) {
-        let changed = self
-            .moving
-            .as_ref()
-            .zip(
-                self.selected
-                    .and_then(|i| self.doc.as_ref()?.annotations.get(i)),
-            )
-            .is_some_and(|(a, b)| a != b);
-        if changed {
-            if let Some(before) = self.gesture_before.take() {
-                self.push_edit(before);
-            }
-        } else {
-            self.gesture_before = None;
-            if self.gesture_was_saved {
-                self.saved_revision = self.revision;
-            }
-        }
-        self.moving = None;
-    }
-    fn cancel_tool(&mut self) {
-        if self.text_draft.is_some() {
-            self.cancel_text_draft();
-            return;
-        }
-        if let Some(before) = self.property_block_before.take() {
-            if let Some(edits) = self.property_before.take() {
-                if let Some(doc) = &mut self.doc {
-                    edits.apply(doc);
-                }
-                self.changed();
-                if self.property_was_saved {
-                    self.saved_revision = self.revision;
-                }
-            } else {
-                self.pixelate_block = before;
-            }
-            return;
-        }
-        if let (Some(mark), Some(index)) = (self.moving.take(), self.selected) {
-            if let Some(doc) = &mut self.doc {
-                doc.annotations[index] = mark;
-            }
-            self.gesture_before = None;
-            self.changed();
-            if self.gesture_was_saved {
-                self.saved_revision = self.revision;
-            }
-        }
-        self.drag = None;
-        self.freehand.clear();
-        self.tool = Tool::Select;
-        self.notify("Tool cancelled. Completed marks are retained.", false);
-    }
-    fn push_edit(&mut self, before: Edits) {
-        self.undo.push(before);
-        if self.undo.len() > 40 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-    }
-    fn begin_colour(&mut self) {
-        let rgb = self.highlight_value();
-        self.colour_before = self.doc.as_ref().map(Edits::read);
-        self.colour_was_saved = self.saved_revision == self.revision;
-        self.colour_dialog = Some((rgb, rgb));
-    }
-    fn update_colour(&mut self, original: [u8; 3], draft: [u8; 3], finish: bool, commit: bool) {
-        if finish {
-            self.colour_dialog = None;
-        }
-        let value = if finish && !commit { original } else { draft };
-        if self.highlight_value() != value {
-            if let Some(Annotation::Highlight { colour, .. }) = self
-                .selected
-                .and_then(|i| self.doc.as_mut()?.annotations.get_mut(i))
-            {
-                *colour = [value[0], value[1], value[2], 80];
-                self.changed();
-            } else {
-                self.highlight_colour = value;
-            }
-        }
-        if finish {
-            if commit && draft != original && self.selected.is_some() {
-                if let Some(before) = self.colour_before.take() {
-                    self.push_edit(before);
-                }
-            } else {
-                self.colour_before = None;
-                if self.colour_was_saved {
-                    self.saved_revision = self.revision;
-                }
-            }
-        } else {
-            self.colour_dialog = Some((original, draft));
-        }
-    }
-    fn block_value(&self) -> u32 {
-        match self
-            .selected
-            .and_then(|i| self.doc.as_ref()?.annotations.get(i))
-        {
-            Some(Annotation::Pixelate { block_size, .. }) => *block_size,
-            _ => self.pixelate_block,
-        }
-    }
-    fn begin_block(&mut self) {
-        if self.property_block_before.is_none() {
-            self.property_block_before = Some(self.block_value());
-            self.property_was_saved = self.saved_revision == self.revision;
-            self.property_before = self
-                .selected
-                .and_then(|_| self.doc.as_ref().map(Edits::read));
-        }
-    }
-    fn preview_block(&mut self, value: u32) {
-        self.begin_block();
-        if self.block_value() == value {
-            return;
-        }
-        if let Some(Annotation::Pixelate { block_size, .. }) = self
-            .selected
-            .and_then(|i| self.doc.as_mut()?.annotations.get_mut(i))
-        {
-            *block_size = value;
-            self.changed();
-        } else {
-            self.pixelate_block = value;
-        }
-    }
-    fn finish_block(&mut self, commit: bool) {
-        if !commit {
-            self.cancel_tool();
-        } else {
-            let changed = self
-                .property_block_before
-                .take()
-                .is_some_and(|v| v != self.block_value());
-            if let Some(before) = self.property_before.take() {
-                if changed {
-                    self.push_edit(before);
-                } else if self.property_was_saved {
-                    self.saved_revision = self.revision;
-                }
-            }
-        }
-        self.block_input = self.block_value().to_string();
-    }
-    fn parse_block_input(&mut self) -> Option<u32> {
-        match self.block_input.parse::<u32>() {
-            Ok(v) if (2..=128).contains(&v) => {
-                self.block_error = None;
-                Some(v)
-            }
-            _ => {
-                self.block_error = Some("Enter a whole number from 2 to 128.".into());
-                None
-            }
-        }
-    }
-    fn highlight_value(&self) -> [u8; 3] {
-        if let Some(Annotation::Highlight { colour, .. }) = self
-            .selected
-            .and_then(|i| self.doc.as_ref()?.annotations.get(i))
-        {
-            return [colour[0], colour[1], colour[2]];
-        }
-        self.highlight_colour
-    }
-    fn set_highlight_colour(&mut self, rgb: [u8; 3]) {
-        if self.selected.is_some_and(|i| {
-            matches!(
-                self.doc.as_ref().and_then(|d| d.annotations.get(i)),
-                Some(Annotation::Highlight { .. })
-            )
-        }) {
-            if self.highlight_value() == rgb {
-                return;
-            }
-            self.checkpoint();
-            if let Some(Annotation::Highlight { colour, .. }) = self
-                .selected
-                .and_then(|i| self.doc.as_mut()?.annotations.get_mut(i))
-            {
-                *colour = [rgb[0], rgb[1], rgb[2], 80];
-            }
-            self.changed();
-        } else {
-            self.highlight_colour = rgb;
-        }
-    }
-
     fn header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("header")
             .frame(egui::Frame::new().fill(SURFACE).inner_margin(14.0))
@@ -1432,7 +1151,7 @@ impl Framecraft {
                             if icon_enabled(ui,self.editor_mutation_allowed(),"Close screenshot",Icon::Close).clicked(){self.request(ctx,Pending::CloseScreenshot);}
                             let ready = self.handoff_ready() && self.editor_mutation_allowed();
                             if icon_enabled(ui,ready,"Copy image",Icon::Copy).clicked() { self.export(ctx, true); }
-                            if self.editing_capture.is_none() && self.picker.is_none()
+                            if self.origin.session_path().is_none() && self.picker.is_none()
                                 && icon_enabled(ui,self.editor_mutation_allowed(),"Save Document",Icon::Save)
                                     .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
                                     .clicked()
@@ -1440,11 +1159,11 @@ impl Framecraft {
                                 self.save_document(ctx, false);
                             }
                             if icon_enabled(ui,ready,"Save PNG…",Icon::Save).clicked() { self.export(ctx, false); }
-                            if self.editing_capture.is_some() && ui.add_enabled(ready, egui::Button::new("Save Edited Copy")).clicked() { self.save_edited_copy(ctx); }
+                            if self.origin.session_path().is_some() && ui.add_enabled(ready, egui::Button::new("Save Edited Copy")).clicked() { self.save_edited_copy(ctx); }
                             ui.add_enabled_ui(self.editor_mutation_allowed(), |ui| {
                                 ui.menu_button("More Actions", |ui| {
                                     if ui.button("Open Document…").clicked() { ui.close_menu(); self.choose_document(ctx); }
-                                    if self.document_path.is_some()
+                                    if self.origin.document_path().is_some()
                                         && ui.button("Save Document As…")
                                             .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
                                             .clicked()
@@ -1459,7 +1178,7 @@ impl Framecraft {
                                         let revision = self.revision;
                                         self.start_job(ctx, "Preparing image file…", move || prepare_drag(Snapshot::current(&doc)?, Some(revision), "Current edits".into()));
                                     }
-                                    if let Some(path) = self.editing_capture.clone() {
+                                    if let Some(path) = self.origin.session_path().cloned() {
                                         if ui.button("Reveal Saved Image in Finder").on_hover_text("Shows the saved file; unsaved edits are not included.").clicked() { ui.close_menu(); self.reveal(ctx, &path); }
                                     }
                                 });
@@ -1508,12 +1227,12 @@ impl Framecraft {
                             }
                         }
                         ui.separator();
-                        ui.add_enabled_ui(!self.undo.is_empty(), |ui| {
+                        ui.add_enabled_ui(!self.history.undo.is_empty(), |ui| {
                             if ui_icons::full_width(ui, "Undo", Icon::Undo, false).clicked() {
                                 self.undo(false);
                             }
                         });
-                        ui.add_enabled_ui(!self.redo.is_empty(), |ui| {
+                        ui.add_enabled_ui(!self.history.redo.is_empty(), |ui| {
                             if ui_icons::full_width(ui, "Redo", Icon::Redo, false).clicked() {
                                 self.undo(true);
                             }
@@ -1612,11 +1331,7 @@ impl Framecraft {
                     }
                     if !ctx.input(|i| i.pointer.any_down()) {
                         if let Some(before) = self.style_before.take() {
-                            self.undo.push(before);
-                            if self.undo.len() > 40 {
-                                self.undo.remove(0);
-                            }
-                            self.redo.clear();
+                            self.push_edit(before);
                         }
                     }
                     ui.add_space(24.0);
@@ -1725,7 +1440,7 @@ impl Framecraft {
                 }
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new(if self.editing_capture.is_some() {
+                    RichText::new(if self.origin.session_path().is_some() {
                         "Save edited copy creates a new PNG. The unedited original stays in your session folder."
                     } else if self.preview {
                         "Preview of the image you will copy or save."
@@ -2568,7 +2283,7 @@ impl Framecraft {
         }
         if self.tool == Tool::Step || selected_step {
             ui.label("Step properties");
-            ui.add(egui::Slider::new(&mut self.text_size, 8.0..=128.0).text("Size"));
+            ui.add(egui::Slider::new(&mut self.text_size, editor::TEXT_SIZE_RANGE).text("Size"));
             ui.add(
                 egui::DragValue::new(&mut self.step_number)
                     .range(1..=9999)
@@ -3007,7 +2722,9 @@ impl Framecraft {
                     response.request_focus();
                     draft.focus = false;
                 }
-                ui.add(egui::Slider::new(&mut draft.size, 8.0..=128.0).text("Text size"));
+                ui.add(
+                    egui::Slider::new(&mut draft.size, editor::TEXT_SIZE_RANGE).text("Text size"),
+                );
                 ui.horizontal(|ui| {
                     ui.label("Text colour");
                     ui.color_edit_button_srgba(&mut draft.colour);
@@ -3078,13 +2795,13 @@ impl Framecraft {
                         self.continue_after_save = true;
                         self.save_document(ctx, false);
                     }
-                    if self.document_path.is_some() && ui.button("Save Document As…").clicked(){
+                    if self.origin.document_path().is_some() && ui.button("Save Document As…").clicked(){
                         self.continue_after_save=true;
                         self.save_document(ctx,true);
                     }
-                    if self.document_path.is_none() && ui.button("Save PNG…").clicked() {
+                    if self.origin.document_path().is_none() && ui.button("Save PNG…").clicked() {
                         self.continue_after_save = true;
-                        if self.editing_capture.is_some() {
+                        if self.origin.session_path().is_some() {
                             self.save_edited_copy(ctx);
                         } else {
                             self.export(ctx,false);
@@ -3337,7 +3054,7 @@ fn prepare_drag(
     revision: Option<u64>,
     label: String,
 ) -> Result<Outcome, String> {
-    let preview = image::imageops::thumbnail(&snapshot.pixels, 480, 320);
+    let preview = editor::fit_preview(&snapshot.pixels, 480, 320);
     snapshot
         .drag_file()
         .map(|file| Outcome::DragReady(file, revision, preview, label))
@@ -3466,9 +3183,7 @@ fn icon_enabled(ui: &mut egui::Ui, enabled: bool, label: &str, icon: Icon) -> eg
 fn texture(ctx: &egui::Context, name: &str, pixels: &image::RgbaImage) -> egui::TextureHandle {
     let resized;
     let pixels = if pixels.width() > 4096 || pixels.height() > 4096 {
-        resized = image::DynamicImage::ImageRgba8(pixels.clone())
-            .thumbnail(4096, 4096)
-            .to_rgba8();
+        resized = editor::fit_preview(pixels, 4096, 4096);
         &resized
     } else {
         pixels
@@ -3535,6 +3250,24 @@ fn save_edit(original: &std::path::Path, image: &image::RgbaImage) -> Result<Pat
 mod tests {
     use super::*;
 
+    #[test]
+    fn history_tracks_saved_content_across_undo_redo_and_branching() {
+        let (ctx, mut app) = edited_fixture(Tool::Box);
+        app.finish_editor_save(&ctx, app.revision);
+        let at_save = app.revision;
+        app.undo(false);
+        assert_ne!(app.saved_revision, app.revision);
+        app.undo(true);
+        assert!(app.revision > at_save);
+        assert_eq!(app.saved_revision, app.revision);
+        app.undo(false);
+        app.commit(Point { x: 3., y: 3. }, Point { x: 44., y: 45. });
+        assert!(app.history.redo.is_empty());
+        assert_ne!(app.saved_revision, app.revision);
+        app.request(&ctx, Pending::CloseScreenshot);
+        assert!(app.pending.is_some());
+    }
+
     fn edited_fixture(tool: Tool) -> (egui::Context, Framecraft) {
         let ctx = egui::Context::default();
         let mut app = Framecraft::with_context(&ctx, true);
@@ -3548,7 +3281,19 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = Framecraft::with_context(&ctx, true);
-        app.editing_capture = Some(PathBuf::from("/tmp/synthetic-session-frame.png"));
+        let root = tempfile::tempdir().unwrap();
+        let mut store = framecraft::session::SessionStore::create(root.path(), "Review").unwrap();
+        let capture = store
+            .save(
+                &image::RgbaImage::new(12, 8),
+                None,
+                framecraft::session::Trigger::Manual,
+            )
+            .unwrap();
+        app.origin = Origin::Session {
+            path: capture.path.clone(),
+            handle: store.handle(capture),
+        };
         app.changed();
         let output = ctx.run(
             egui::RawInput {
@@ -3657,7 +3402,7 @@ mod tests {
         assert!(!app.commit_text_draft());
         app.text_draft.as_mut().unwrap().text = "Review this\nNext step".into();
         assert!(app.commit_text_draft());
-        assert_eq!(app.undo.len(), 1);
+        assert_eq!(app.history.undo.len(), 1);
         assert_eq!(app.doc.as_ref().unwrap().annotations.len(), 1);
         assert!(app.text_draft.is_none());
         app.undo(false);
@@ -3686,14 +3431,14 @@ mod tests {
         app.cancel_text_draft();
         assert_eq!(app.doc.as_ref().unwrap().annotations, original);
         assert_eq!(app.revision, revision);
-        assert_eq!(app.undo.len(), 1);
+        assert_eq!(app.history.undo.len(), 1);
         app.begin_text_edit();
         let draft = app.text_draft.as_mut().unwrap();
         draft.text = "Changed".into();
         draft.size = 40.0;
         draft.colour = Color32::RED;
         assert!(app.commit_text_draft());
-        assert_eq!(app.undo.len(), 2);
+        assert_eq!(app.history.undo.len(), 2);
         assert!(
             matches!(&app.doc.as_ref().unwrap().annotations[0], Annotation::Text { text, font_size, colour, .. } if text == "Changed" && *font_size == 40.0 && *colour == [255, 0, 0, 255])
         );
@@ -3720,7 +3465,7 @@ mod tests {
             app.text_draft.as_mut().unwrap().text = value;
             assert!(!app.commit_text_draft());
             assert!(app.doc.as_ref().unwrap().annotations.is_empty());
-            assert!(app.undo.is_empty());
+            assert!(app.history.undo.is_empty());
         }
         app.request(&ctx, Pending::Quit);
         app.open_settings();
@@ -3770,7 +3515,7 @@ mod tests {
         );
         assert!(app.text_draft.is_none());
         assert!(app.doc.as_ref().unwrap().annotations.is_empty());
-        assert!(app.undo.is_empty());
+        assert!(app.history.undo.is_empty());
         assert_eq!(app.revision, revision);
     }
 
@@ -3788,7 +3533,7 @@ mod tests {
         assert!(app.commit_text_draft());
         assert_eq!(app.revision, revision);
         assert_eq!(app.saved_revision, revision);
-        assert_eq!(app.undo.len(), 1);
+        assert_eq!(app.history.undo.len(), 1);
     }
 
     #[test]
@@ -3866,19 +3611,19 @@ mod tests {
         let (_, mut app) = edited_fixture(Tool::Highlight);
         app.saved_revision = app.revision;
         let original = app.highlight_value();
-        let count = app.undo.len();
+        let count = app.history.undo.len();
         app.begin_colour();
         app.update_colour(original, [0, 120, 240], false, false);
         assert_eq!(app.highlight_value(), [0, 120, 240]);
-        assert_eq!(app.undo.len(), count);
+        assert_eq!(app.history.undo.len(), count);
         app.update_colour(original, [0, 120, 240], true, false);
         assert_eq!(app.highlight_value(), original);
         assert_eq!(app.saved_revision, app.revision);
-        assert_eq!(app.undo.len(), count);
+        assert_eq!(app.history.undo.len(), count);
         app.begin_colour();
         app.update_colour(original, [240, 20, 30], false, false);
         app.update_colour(original, [240, 20, 30], true, true);
-        assert_eq!(app.undo.len(), count + 1);
+        assert_eq!(app.history.undo.len(), count + 1);
         app.undo(false);
         assert_eq!(app.highlight_value(), original);
     }
@@ -3898,7 +3643,7 @@ mod tests {
     fn block_transaction_validates_rolls_back_and_commits_once() {
         let (_, mut app) = edited_fixture(Tool::Pixelate);
         app.saved_revision = app.revision;
-        let count = app.undo.len();
+        let count = app.history.undo.len();
         app.begin_block();
         app.preview_block(48);
         app.block_input = "999".into();
@@ -3907,12 +3652,12 @@ mod tests {
         app.finish_block(false);
         assert_eq!(app.block_value(), 12);
         assert_eq!(app.saved_revision, app.revision);
-        assert_eq!(app.undo.len(), count);
+        assert_eq!(app.history.undo.len(), count);
         app.begin_block();
         app.preview_block(32);
         app.preview_block(64);
         app.finish_block(true);
-        assert_eq!(app.undo.len(), count + 1);
+        assert_eq!(app.history.undo.len(), count + 1);
         app.undo(false);
         app.selected = Some(0);
         assert_eq!(app.block_value(), 12);
@@ -3932,7 +3677,9 @@ mod tests {
     fn cancelled_move_preserves_redo_and_clean_state() {
         let (_, mut app) = edited_fixture(Tool::Redact);
         app.saved_revision = app.revision;
-        app.redo.push(Edits::read(app.doc.as_ref().unwrap()));
+        app.history
+            .redo
+            .push(Edits::read(app.doc.as_ref().unwrap()));
         app.moving = Some(app.doc.as_ref().unwrap().annotations[0].clone());
         app.begin_move();
         editor::translate_annotation(
@@ -3944,7 +3691,7 @@ mod tests {
         .unwrap();
         app.changed();
         app.cancel_tool();
-        assert_eq!(app.redo.len(), 1);
+        assert_eq!(app.history.redo.len(), 1);
         assert_eq!(app.saved_revision, app.revision);
     }
     #[test]
@@ -3959,9 +3706,9 @@ mod tests {
     #[test]
     fn tiny_pixelation_does_not_enter_history() {
         let (_, mut app) = edited_fixture(Tool::Pixelate);
-        let count = app.undo.len();
+        let count = app.history.undo.len();
         app.commit(Point { x: 1., y: 1. }, Point { x: 2., y: 2. });
-        assert_eq!(app.undo.len(), count);
+        assert_eq!(app.history.undo.len(), count);
         assert_eq!(app.doc.as_ref().unwrap().annotations.len(), 1);
     }
 
@@ -3999,8 +3746,8 @@ mod tests {
         .unwrap();
         app.cancel_tool();
         assert_eq!(app.doc.as_ref().unwrap().annotations[0], original);
-        assert!(app.redo.is_empty());
-        assert_eq!(app.undo.len(), 1);
+        assert!(app.history.redo.is_empty());
+        assert_eq!(app.history.undo.len(), 1);
     }
     #[test]
     fn selected_highlight_changes_neither_next_default_nor_other_marks() {
@@ -4376,7 +4123,7 @@ mod tests {
         let w = app.doc.as_ref().unwrap().source.width() as f32;
         app.commit(Point { x: w, y: 0.0 }, Point { x: w, y: 50.0 });
         assert!(app.doc.as_ref().unwrap().crop.is_none());
-        assert!(app.undo.is_empty());
+        assert!(app.history.undo.is_empty());
     }
 
     #[test]

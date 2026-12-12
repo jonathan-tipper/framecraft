@@ -465,15 +465,11 @@ fn run(
                         let handle = store.handle(saved.clone());
                         count += 1;
                         detector.mark_saved(&pixels, elapsed);
-                        let thumb = image::DynamicImage::ImageRgba8(pixels.clone())
-                            .thumbnail(180, 110)
-                            .to_rgba8();
+                        let thumb = crate::editor::fit_preview(&pixels, 180, 110);
                         send(&events, &wake, SessionEvent::Saved(handle.clone(), thumb));
                         if naming_enabled {
                             // Bounded background work. A slow recogniser cannot grow memory forever.
-                            let naming_image = image::DynamicImage::ImageRgba8(pixels)
-                                .thumbnail(2048, 2048)
-                                .to_rgba8();
+                            let naming_image = crate::editor::fit_preview(&pixels, 2048, 2048);
                             if names.try_send((handle, saved, naming_image)).is_err() {
                                 send(
                                     &events,
@@ -488,11 +484,7 @@ fn run(
                     }
                     Err(e) => {
                         let message = if store.pending_path().is_some() {
-                            pending_thumbnail = Some(
-                                image::DynamicImage::ImageRgba8(pixels)
-                                    .thumbnail(180, 110)
-                                    .to_rgba8(),
-                            );
+                            pending_thumbnail = Some(crate::editor::fit_preview(&pixels, 180, 110));
                             e
                         } else {
                             format!("Saving failed. Session paused: {e}")

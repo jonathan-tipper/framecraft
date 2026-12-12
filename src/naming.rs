@@ -105,7 +105,7 @@ fn recognise_lines_macos(image: &RgbaImage, full: bool) -> Result<Vec<TextLine>,
     let max_axis = if full { 4_096 } else { 2_048 };
     let thumbnail;
     let pixels = if image.width() > max_axis || image.height() > max_axis {
-        thumbnail = image::imageops::thumbnail(image, max_axis, max_axis);
+        thumbnail = ocr_preview(image, max_axis);
         &thumbnail
     } else {
         image
@@ -190,6 +190,34 @@ fn recognise_lines_macos(image: &RgbaImage, full: bool) -> Result<Vec<TextLine>,
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn opaque_rgb(pixel: &image::Rgba<u8>) -> [u8; 3] {
+    let alpha = u32::from(pixel[3]);
+    [0, 1, 2].map(|i| ((u32::from(pixel[i]) * alpha + 255 * (255 - alpha) + 127) / 255) as u8)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ocr_preview(image: &RgbaImage, limit: u32) -> RgbaImage {
+    // Compositing after resizing lets invisible channels bleed into visible neighbours.
+    if image.pixels().all(|p| p[3] == 255) {
+        return crate::editor::fit_preview(image, limit, limit);
+    }
+    let opaque = RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b] = opaque_rgb(image.get_pixel(x, y));
+        image::Rgba([r, g, b, 255])
+    });
+    crate::editor::fit_preview(&opaque, limit, limit)
+}
+
+#[test]
+fn ocr_resize_ignores_invisible_channels() {
+    let mut input = RgbaImage::from_pixel(8, 4, image::Rgba([255; 4]));
+    input.put_pixel(0, 0, image::Rgba([0; 4]));
+    let preview = ocr_preview(&input, 4);
+    assert_eq!(preview.dimensions(), (4, 2));
+    assert!(preview.pixels().all(|p| p.0 == [255; 4]));
+}
+
 /// Prepare only full-text OCR pixels, never the stored image or its export.
 /// Composite RGBA onto opaque white. Sample at most 4,096 evenly spaced pixels;
 /// invert RGB when at least 60% have integer luma (54R+183G+19B)/256 below 96.
@@ -197,10 +225,6 @@ fn recognise_lines_macos(image: &RgbaImage, full: bool) -> Result<Vec<TextLine>,
 /// It is a bounded one-pass heuristic, not a general OCR accuracy guarantee.
 #[cfg(any(target_os = "macos", test))]
 fn full_text_contrast(image: &RgbaImage) -> Cow<'_, RgbaImage> {
-    let opaque_rgb = |pixel: &image::Rgba<u8>| -> [u8; 3] {
-        let alpha = u32::from(pixel[3]);
-        [0, 1, 2].map(|i| ((u32::from(pixel[i]) * alpha + 255 * (255 - alpha) + 127) / 255) as u8)
-    };
     let count = image.as_raw().len() / 4;
     let stride = count.div_ceil(4_096).max(1);
     let mut dark = 0usize;

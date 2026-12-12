@@ -31,15 +31,14 @@ impl Framecraft {
         version: editable_document::FileRevision,
     ) {
         self.install_document(ctx.clone(), doc, filename(&path));
-        self.document_path = Some(path);
-        self.disk_version = Some(version);
+        self.origin = Origin::Editable { path, version };
         self.notify("Editable document opened.", false);
     }
 
     pub(super) fn can_save_document(&self) -> bool {
         self.doc.is_some()
             && self.job.is_none()
-            && self.editing_capture.is_none()
+            && self.origin.session_path().is_none()
             && self.picker.is_none()
     }
 
@@ -47,26 +46,27 @@ impl Framecraft {
         if !self.can_save_document() {
             return;
         }
-        if let Some(path) = self.document_path.clone().filter(|_| !save_as) {
-            if let Some(version) = self.disk_version {
-                self.save_document_to(ctx, path, SaveMode::Replace(version));
-            } else {
-                self.continue_after_save = false;
-                self.notify("Cannot verify the open file. Use Save Document As…", true);
+        if !save_as {
+            if let Origin::Editable { path, version } = &self.origin {
+                self.save_document_to(ctx, path.clone(), SaveMode::Replace(*version));
+                return;
             }
-            return;
         }
 
-        let name = self.document_path.as_deref().map_or_else(
-            || {
-                format!(
-                    "{}.{}",
-                    self.quick_settings.filename_prefix,
-                    editable_document::EXTENSION
-                )
-            },
-            filename,
-        );
+        let name = self
+            .origin
+            .document_path()
+            .map(PathBuf::as_path)
+            .map_or_else(
+                || {
+                    format!(
+                        "{}.{}",
+                        self.quick_settings.filename_prefix,
+                        editable_document::EXTENSION
+                    )
+                },
+                filename,
+            );
         let path = rfd::FileDialog::new()
             .set_title("Save Document · keeps pixels beneath crops and redactions")
             .set_directory(&self.quick_settings.destination)
@@ -113,8 +113,7 @@ impl Framecraft {
         } = saved;
         self.name = filename(&path);
         let display = path.display().to_string();
-        self.document_path = Some(path);
-        self.disk_version = Some(version);
+        self.origin = Origin::Editable { path, version };
         if let Some(err) = directory_sync_error {
             self.continue_after_save = false;
             self.notify(
@@ -182,7 +181,7 @@ mod tests {
         first.changed();
         first.save_document_to(&ctx, path.clone(), SaveMode::New);
         finish_job(&mut first, &ctx);
-        assert_eq!(first.document_path.as_ref(), Some(&path));
+        assert_eq!(first.origin.document_path(), Some(&path));
         assert_eq!(first.saved_revision, first.revision);
         let rendered = editor::render(first.doc.as_ref().unwrap()).unwrap();
         first.request(&ctx, Pending::Quit);
@@ -194,7 +193,7 @@ mod tests {
         second.open_path(&ctx, path.clone());
         finish_job(&mut second, &ctx);
         assert_eq!(second.saved_revision, second.revision);
-        assert!(second.undo.is_empty());
+        assert!(second.history.undo.is_empty());
         let doc = second.doc.as_ref().unwrap();
         assert_eq!(editor::render(doc).unwrap(), rendered);
         let Annotation::Text { text, .. } = &mut second.doc.as_mut().unwrap().annotations[0] else {
@@ -217,7 +216,7 @@ mod tests {
         second.save_document(&ctx, false);
         finish_job(&mut second, &ctx);
         assert!(second.doc.is_none());
-        assert!(second.document_path.is_none());
+        assert!(second.origin.document_path().is_none());
         assert!(matches!(
             &editable_document::open(&path).unwrap().annotations[0],
             Annotation::Text { text, .. } if text == "Revised label"
