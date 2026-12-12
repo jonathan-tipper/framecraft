@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use crate::file_revision::FileRevision;
+
 pub const EXTENSION: &str = "framecraft";
 const MAGIC: &[u8; 8] = b"FRAMEDOC";
 const VERSION: u32 = 1;
@@ -110,6 +112,10 @@ struct RecordV1<Mark> {
 }
 
 pub fn open(path: &Path) -> Result<Document, String> {
+    open_versioned(path).map(|(doc, _)| doc)
+}
+
+pub fn open_versioned(path: &Path) -> Result<(Document, FileRevision), String> {
     let metadata = fs::metadata(path).map_err(|err| format!("Could not open document: {err}"))?;
     if !metadata.is_file() {
         return Err("Choose a Framecraft document file.".into());
@@ -120,6 +126,7 @@ pub fn open(path: &Path) -> Result<Document, String> {
         return Err("This document exceeds the 512 MiB file limit.".into());
     }
 
+    let disk = FileRevision::read(&file).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(file);
     let mut header = [0_u8; HEADER_SIZE as usize];
     reader
@@ -178,40 +185,40 @@ pub fn open(path: &Path) -> Result<Document, String> {
         style: record.style,
     };
     editor::validate_document(&doc).map_err(|err| format!("Invalid document edits: {err}"))?;
-    Ok(doc)
+    if !disk.matches_path(path) {
+        return Err("The document changed while opening. Open it again.".into());
+    }
+    Ok((doc, disk))
 }
 
 #[derive(Clone, Copy)]
 pub enum SaveMode {
     New,
-    Replace,
+    Replace(FileRevision),
 }
 
 #[derive(Clone, Debug)]
 pub struct PublishedDocument {
+    pub version: FileRevision,
     pub path: PathBuf,
     pub directory_sync_error: Option<String>,
 }
 impl PublishedDocument {
-    pub(crate) fn confirm(path: PathBuf) -> Self {
+    pub(crate) fn confirm(path: PathBuf, version: FileRevision) -> Self {
         let directory_sync_error = sync_parent(&path).err().map(|err| err.to_string());
         Self {
             path,
+            version,
             directory_sync_error,
         }
     }
 
     pub fn retry_directory_sync(&mut self) {
-        self.directory_sync_error = fs::metadata(&self.path)
-            .and_then(|metadata| {
-                if metadata.is_file() {
-                    sync_parent(&self.path)
-                } else {
-                    Err(std::io::Error::other("The saved document has moved."))
-                }
-            })
-            .err()
-            .map(|err| err.to_string());
+        self.directory_sync_error = self
+            .version
+            .guard(&self.path)
+            .and_then(|_guard| sync_parent(&self.path).map_err(|e| e.to_string()))
+            .err();
     }
 }
 
@@ -238,9 +245,14 @@ pub fn save(doc: &Document, path: &Path, mode: SaveMode) -> Result<PublishedDocu
         .as_file()
         .sync_all()
         .map_err(|err| format!("Could not sync the document: {err}"))?;
+    let version = FileRevision::read(stage.as_file()).map_err(|err| err.to_string())?;
+    let _guard = match mode {
+        SaveMode::New => None,
+        SaveMode::Replace(expected) => Some(expected.guard(path)?),
+    };
     let published = match mode {
         SaveMode::New => stage.persist_noclobber(path),
-        SaveMode::Replace => stage.persist(path),
+        SaveMode::Replace(_) => stage.persist(path),
     };
     published.map_err(|err| {
         format!(
@@ -248,7 +260,7 @@ pub fn save(doc: &Document, path: &Path, mode: SaveMode) -> Result<PublishedDocu
             err.error
         )
     })?;
-    Ok(PublishedDocument::confirm(path.to_path_buf()))
+    Ok(PublishedDocument::confirm(path.to_path_buf(), version))
 }
 
 fn directory(path: &Path) -> &Path {

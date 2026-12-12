@@ -18,13 +18,21 @@ impl Framecraft {
     pub(super) fn open_document_now(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.session.pause();
         self.start_job(ctx, "Opening editable document…", move || {
-            editable_document::open(&path).map(|doc| Outcome::DocumentOpened(doc, path))
+            editable_document::open_versioned(&path)
+                .map(|(doc, v)| Outcome::DocumentOpened(doc, path, v))
         });
     }
 
-    pub(super) fn receive_document(&mut self, ctx: &egui::Context, doc: Document, path: PathBuf) {
+    pub(super) fn receive_document(
+        &mut self,
+        ctx: &egui::Context,
+        doc: Document,
+        path: PathBuf,
+        version: editable_document::FileRevision,
+    ) {
         self.install_document(ctx.clone(), doc, filename(&path));
         self.document_path = Some(path);
+        self.disk_version = Some(version);
         self.notify("Editable document opened.", false);
     }
 
@@ -32,7 +40,7 @@ impl Framecraft {
         self.doc.is_some()
             && self.job.is_none()
             && self.editing_capture.is_none()
-            && self.selecting_display.is_none()
+            && self.picker.is_none()
     }
 
     pub(super) fn save_document(&mut self, ctx: &egui::Context, save_as: bool) {
@@ -40,7 +48,12 @@ impl Framecraft {
             return;
         }
         if let Some(path) = self.document_path.clone().filter(|_| !save_as) {
-            self.save_document_to(ctx, path, SaveMode::Replace);
+            if let Some(version) = self.disk_version {
+                self.save_document_to(ctx, path, SaveMode::Replace(version));
+            } else {
+                self.continue_after_save = false;
+                self.notify("Cannot verify the open file. Use Save Document As…", true);
+            }
             return;
         }
 
@@ -89,13 +102,19 @@ impl Framecraft {
         saved: PublishedDocument,
         revision: u64,
     ) {
+        if revision != self.revision {
+            self.continue_after_save = false;
+            return;
+        }
         let PublishedDocument {
             path,
+            version,
             directory_sync_error,
         } = saved;
         self.name = filename(&path);
         let display = path.display().to_string();
         self.document_path = Some(path);
+        self.disk_version = Some(version);
         if let Some(err) = directory_sync_error {
             self.continue_after_save = false;
             self.notify(

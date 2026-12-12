@@ -40,11 +40,40 @@ struct CaptureRow {
     draft: String,
     selected: bool,
     variant: CaptureVariant,
-    variant_confirmed: bool,
+    approved: Option<CaptureVariant>,
     variants: Vec<VariantInfo>,
     caption: String,
     error: Option<String>,
 }
+impl CaptureRow {
+    fn shareable(&self) -> bool {
+        self.error.is_none()
+            && self.texture.is_some()
+            && self.approved.as_ref() == Some(&self.variant)
+    }
+    fn can_relink(&self) -> bool {
+        self.error.is_some() && self.variant == CaptureVariant::Original
+    }
+    fn invalidate(&mut self) {
+        self.approved = None;
+        self.selected = false;
+        self.texture = None;
+    }
+    fn begin_preview(&mut self, variant: CaptureVariant, explicit: bool) {
+        self.invalidate();
+        self.error = None;
+        self.approved = explicit.then(|| variant.clone());
+        self.variant = variant;
+    }
+    fn pack_frame(&self) -> Option<ReviewFrame> {
+        (self.selected && self.shareable()).then(|| ReviewFrame {
+            handle: self.handle.clone(),
+            variant: self.variant.clone(),
+            caption: self.caption.clone(),
+        })
+    }
+}
+
 type LoadedRows = Vec<(
     CaptureHandle,
     Option<image::RgbaImage>,
@@ -384,11 +413,15 @@ impl SessionView {
             committing,
         });
     }
-    fn choose_variant(&mut self, index: usize, variant: CaptureVariant, ctx: &egui::Context) {
+    fn choose_variant(
+        &mut self,
+        index: usize,
+        variant: CaptureVariant,
+        explicit: bool,
+        ctx: &egui::Context,
+    ) {
         self.pause();
-        self.captures[index].variant = variant.clone();
-        self.captures[index].texture = None;
-        self.captures[index].error = None;
+        self.captures[index].begin_preview(variant.clone(), explicit);
         let handle = self.captures[index].handle.clone();
         let (sender, receiver) = mpsc::channel();
         let wake = ctx.clone();
@@ -461,7 +494,7 @@ impl SessionView {
                                     handle,
                                     selected: false,
                                     variant: CaptureVariant::Original,
-                                    variant_confirmed: false,
+                                    approved: None,
                                     variants,
                                     caption: String::new(),
                                     error,
@@ -484,7 +517,10 @@ impl SessionView {
                                             &format!("variant-{index}"),
                                         ))
                                     }
-                                    Err(e) => row.error = Some(e),
+                                    Err(e) => {
+                                        row.invalidate();
+                                        row.error = Some(e);
+                                    }
                                 }
                             }
                         }
@@ -529,7 +565,7 @@ impl SessionView {
                         handle,
                         selected: false,
                         variant: CaptureVariant::Original,
-                        variant_confirmed: false,
+                        approved: None,
                         variants,
                         caption: String::new(),
                         error: None,
@@ -959,16 +995,14 @@ impl SessionView {
                     ui.add_space(12.0);
                     ui.separator();
                     ui.heading("Collected screenshots");
-                    let selected = self.captures.iter().filter(|row| row.selected).count();
+                    let selected = self.captures.iter().filter(|row| row.selected && row.shareable()).count();
                     if self.captures.is_empty() {
                         ui.label("Your saved screenshots will appear here. You can also open a previous session above.");
                     } else {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("{selected} selected"));
                             if ui.add_enabled(selected > 0 && !busy, egui::Button::new("Review share pack…")).clicked() {
-                                action = Some(Action::ExportPack(self.captures.iter().filter(|row| row.selected).map(|row| ReviewFrame {
-                                    handle: row.handle.clone(), variant: row.variant.clone(), caption: row.caption.clone(),
-                                }).collect()));
+                                action = Some(Action::ExportPack(self.captures.iter().filter_map(CaptureRow::pack_frame).collect()));
                             }
                             if ui.add_enabled(selected > 0, egui::Button::new("Clear selection")).clicked() {
                                 for row in &mut self.captures { row.selected = false; }
@@ -988,59 +1022,55 @@ impl SessionView {
                                         if let Some(texture) = &row.texture {
                                             ui.add(egui::Image::new(texture).max_size(egui::vec2(150.0, 100.0)));
                                         } else if ui.button("Load preview").clicked() {
-                                            variant = Some((index, row.variant.clone()));
+                                            variant = Some((index, row.variant.clone(), false));
                                         }
                                         ui.vertical(|ui| {
                                             ui.horizontal_wrapped(|ui| {
-                                                ui.add_enabled(row.variant_confirmed, egui::Checkbox::new(&mut row.selected, format!("Image {}", row.capture.sequence)));
+                                                ui.add_enabled(row.shareable(), egui::Checkbox::new(&mut row.selected, format!("Image {}", row.capture.sequence)));
                                                 ui.strong(&row.capture.title);
                                             });
                                             ui.horizontal_wrapped(|ui| {
-                                                let previous = row.variant.clone();
-                                                egui::ComboBox::from_id_salt("variant").selected_text(if !row.variant_confirmed {
-                                                    "Choose image to share".to_string()
-                                                } else {
+                                                let current = if row.shareable() {
                                                     match row.variant {
                                                         CaptureVariant::Original => "Original screenshot".into(),
-                                                        CaptureVariant::Edited(i) => format!("Edited copy {}", i + 1),
+                                                        CaptureVariant::Edited(i) => format!("Edited copy {}",i+1),
                                                     }
-                                                }).show_ui(ui, |ui| {
-                                                    if ui.selectable_value(&mut row.variant, CaptureVariant::Original, "Original screenshot").clicked() {
-                                                        row.variant_confirmed = true;
-                                                        variant = Some((index, row.variant.clone()));
-                                                    }
+                                                } else { "Choose image to share".to_string() };
+                                                egui::ComboBox::from_id_salt("variant").selected_text(current).show_ui(ui, |ui| {
+                                                    let mut choose = |choice:CaptureVariant,label:String| {
+                                                        if ui.selectable_label(row.shareable() && row.variant==choice,label).clicked() {
+                                                            variant=Some((index,choice,true));
+                                                        }
+                                                    };
+                                                    choose(CaptureVariant::Original,"Original screenshot".into());
                                                     for info in &row.variants {
-                                                        if let CaptureVariant::Edited(i) = info.variant {
-                                                            if ui.selectable_value(&mut row.variant, CaptureVariant::Edited(i), format!("Edited copy {}", i + 1)).clicked() {
-                                                                row.variant_confirmed = true;
-                                                                variant = Some((index, row.variant.clone()));
-                                                            }
+                                                        if let CaptureVariant::Edited(i)=info.variant {
+                                                            choose(CaptureVariant::Edited(i),format!("Edited copy {}",i+1));
                                                         }
                                                     }
                                                 });
-                                                if previous != row.variant { variant = Some((index, row.variant.clone())); }
-                                                if ui.button("Edit image").clicked() {
+                                                if ui.add_enabled(row.shareable(),egui::Button::new("Edit image")).clicked() {
                                                     action = Some(if row.variant == CaptureVariant::Original {
                                                         Action::Edit(row.handle.clone())
                                                     } else { Action::EditVariant(row.handle.clone(), row.variant.clone()) });
                                                 }
-                                                if ui.add_enabled(row.variant_confirmed, egui::Button::new("Copy image")).clicked() {
+                                                if ui.add_enabled(row.shareable(), egui::Button::new("Copy image")).clicked() {
                                                     action = Some(Action::Copy(row.handle.clone(), row.variant.clone()));
                                                 }
                                                 ui.menu_button("More", |ui| {
-                                                    if ui.add_enabled(row.variant_confirmed, egui::Button::new("Show in Finder")).clicked() {
+                                                    if ui.add_enabled(row.shareable(), egui::Button::new("Show in Finder")).clicked() {
                                                         action = Some(Action::Reveal(row.handle.clone(), row.variant.clone()));
                                                         ui.close_menu();
                                                     }
-                                                    if ui.add_enabled(row.variant_confirmed, egui::Button::new("Drag a copy…")).clicked() {
+                                                    if ui.add_enabled(row.shareable(), egui::Button::new("Drag a copy…")).clicked() {
                                                         action = Some(Action::Drag(row.handle.clone(), row.variant.clone()));
                                                         ui.close_menu();
                                                     }
                                                 });
                                             });
                                             if let Some(error) = &row.error { ui.colored_label(ui.visuals().error_fg_color, error); }
-                                            if row.error.is_some() && ui.button("Import replacement original…").clicked() { relink = Some(index); }
-                                            if !row.variant_confirmed {
+                                            if row.can_relink() && ui.button("Import replacement original…").clicked() { relink = Some(index); }
+                                            if !row.shareable() {
                                                 ui.label(RichText::new("Choose the original or an edited copy before sharing.").small());
                                             }
                                             egui::CollapsingHeader::new("Rename image").show(ui, |ui| {
@@ -1099,25 +1129,26 @@ impl SessionView {
                 Err(e) => self.status = e,
             }
         }
-        if let Some(index) = relink {
+        if let Some(index) = relink.filter(|&i| self.captures[i].can_relink()) {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("PNG image", &["png"])
                 .pick_file()
             {
+                self.captures[index].invalidate();
                 match self.captures[index].handle.import_replacement(&path) {
                     Ok(()) => {
                         if let Ok(c) = self.captures[index].handle.snapshot() {
                             self.captures[index].capture = c;
                         }
                         self.refresh_variants();
-                        variant = Some((index, CaptureVariant::Original));
+                        variant = Some((index, CaptureVariant::Original, false));
                     }
                     Err(e) => self.status = e,
                 }
             }
         }
-        if let Some((index, choice)) = variant {
-            self.choose_variant(index, choice, ctx);
+        if let Some((index, choice, explicit)) = variant {
+            self.choose_variant(index, choice, explicit, ctx);
         }
         if let Some((from, to)) = reorder {
             self.captures.swap(from, to);
@@ -1312,4 +1343,38 @@ mod tests {
         assert!(view.take_started());
         assert!(!view.take_started());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_never_inherits_an_edited_version_approval() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = SessionStore::create(root.path(), "Review").unwrap();
+    let pixels = image::RgbaImage::new(12, 8);
+    let capture = store
+        .save(&pixels, None, framecraft::session::Trigger::Manual)
+        .unwrap();
+    let ctx = egui::Context::default();
+    let mut row = CaptureRow {
+        handle: store.handle(capture.clone()),
+        capture,
+        texture: Some(thumbnail(&ctx, &pixels, "edited")),
+        draft: String::new(),
+        selected: true,
+        variant: CaptureVariant::Edited(0),
+        approved: Some(CaptureVariant::Edited(0)),
+        variants: vec![],
+        caption: String::new(),
+        error: None,
+    };
+    assert!(row.pack_frame().is_some());
+    row.error = Some("Missing edit".into());
+    assert!(!row.can_relink() && row.pack_frame().is_none());
+    row.begin_preview(CaptureVariant::Original, false);
+    row.texture = Some(thumbnail(&ctx, &pixels, "relinked"));
+    assert!(!row.shareable() && !row.selected && row.pack_frame().is_none());
+    row.begin_preview(CaptureVariant::Original, true);
+    assert!(!row.shareable());
+    row.texture = Some(thumbnail(&ctx, &pixels, "chosen"));
+    assert!(row.shareable() && row.pack_frame().is_none());
 }

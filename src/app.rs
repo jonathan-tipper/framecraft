@@ -1,5 +1,6 @@
 mod document_io;
 mod handoff;
+mod region_picker;
 
 use crate::session_ui::{Action as SessionAction, ReviewFrame, SessionView};
 use crate::setup_ui::{SetupAction, SetupDraft};
@@ -76,7 +77,11 @@ impl Edits {
 }
 enum Outcome {
     Loaded(image::RgbaImage, String),
-    DocumentOpened(Document, PathBuf),
+    DocumentOpened(
+        Document,
+        PathBuf,
+        framecraft::editable_document::FileRevision,
+    ),
     DocumentSaved(framecraft::editable_document::PublishedDocument, u64),
     Captured(Option<image::RgbaImage>),
     AutoSaved(image::RgbaImage, Result<PathBuf, String>),
@@ -102,7 +107,7 @@ enum Pending {
     Open(PathBuf),
     OpenDocument(PathBuf),
     Capture(CaptureMode),
-    SelectDisplay(u32),
+
     Session(CaptureHandle, CaptureVariant),
     Quit,
     CloseScreenshot,
@@ -151,11 +156,12 @@ impl TextDraft {
 pub struct Framecraft {
     page: Page,
     session: SessionView,
-    selecting_display: Option<u32>,
+    picker: Option<region_picker::Picker>,
     source_epoch: u64,
     editing_capture: Option<PathBuf>,
     editing_handle: Option<CaptureHandle>,
     document_path: Option<PathBuf>,
+    disk_version: Option<framecraft::editable_document::FileRevision>,
     selected: Option<usize>,
     moving: Option<Annotation>,
     text_draft: Option<TextDraft>,
@@ -298,11 +304,12 @@ impl Framecraft {
         let mut app = Self {
             page: Page::Editor,
             session: SessionView::new(),
-            selecting_display: None,
+            picker: None,
             source_epoch: 0,
             editing_capture: None,
             editing_handle: None,
             document_path: None,
+            disk_version: None,
             selected: None,
             moving: None,
             text_draft: None,
@@ -445,9 +452,10 @@ impl Framecraft {
         self.editing_capture = None;
         self.editing_handle = None;
         self.document_path = None;
+        self.disk_version = None;
         self.selected = None;
         self.moving = None;
-        self.selecting_display = None;
+        self.picker = None;
         self.freehand.clear();
         self.flat_texture = None;
         self.source_texture = Some(texture(&ctx, "source", &doc.source));
@@ -548,7 +556,7 @@ impl Framecraft {
         }
     }
     fn capture_available(&self) -> bool {
-        self.editor_mutation_allowed() && !self.session.active() && self.selecting_display.is_none()
+        self.editor_mutation_allowed() && !self.session.active() && self.picker.is_none()
     }
     fn capture(&mut self, ctx: &egui::Context, mode: CaptureMode) {
         self.capture_with_permission(ctx, mode, capture::permission_status);
@@ -674,7 +682,9 @@ impl Framecraft {
         });
     }
     fn select_session_source(&mut self, ctx: &egui::Context, display: u32) {
-        self.request(ctx, Pending::SelectDisplay(display));
+        if self.editor_mutation_allowed() {
+            self.select_session_source_now(ctx, display);
+        }
     }
     fn select_session_source_now(&mut self, ctx: &egui::Context, display: u32) {
         if self.session.active() {
@@ -703,29 +713,6 @@ impl Framecraft {
                 result
             },
         );
-    }
-    fn use_session_area(&mut self) {
-        if let (Some(display), Some(doc)) = (self.selecting_display, self.doc.as_ref()) {
-            let region = doc.crop.unwrap_or(Rect {
-                x: 0,
-                y: 0,
-                width: doc.source.width(),
-                height: doc.source.height(),
-            });
-            let result = self.session.set_target(capture::CaptureTarget {
-                display,
-                region,
-                source_width: doc.source.width(),
-                source_height: doc.source.height(),
-            });
-            if let Err(error) = result {
-                self.notify(error, true);
-                return;
-            }
-            self.saved_revision = self.revision;
-            self.selecting_display = None;
-            self.page = Page::Session;
-        }
     }
     fn save_edited_copy(&mut self, ctx: &egui::Context) {
         if !self.handoff_ready() {
@@ -763,7 +750,10 @@ impl Framecraft {
         }
     }
     fn handoff_ready(&self) -> bool {
-        self.doc.is_some() && self.job.is_none() && self.rendered_revision == Some(self.revision)
+        self.picker.is_none()
+            && self.doc.is_some()
+            && self.job.is_none()
+            && self.rendered_revision == Some(self.revision)
     }
     fn export(&mut self, ctx: &egui::Context, copy: bool) {
         if !self.handoff_ready() {
@@ -852,19 +842,7 @@ impl Framecraft {
                         );
                         return;
                     }
-                    self.load(
-                        ctx.clone(),
-                        pixels,
-                        format!("Select shared area on display {display}"),
-                    );
-                    self.selecting_display = Some(display);
-                    self.tool = Tool::Crop;
-                    if let Some(d) = self.doc.as_mut() {
-                        d.style.padding = 0;
-                        d.style.radius = 0;
-                        d.style.shadow = false;
-                    }
-                    self.changed();
+                    self.picker = Some(region_picker::Picker::new(ctx, display, &pixels));
                 }
                 Ok(Outcome::SessionLoaded(pixels, path, handle)) => {
                     let name = path
@@ -884,7 +862,9 @@ impl Framecraft {
                     self.saved_revision = self.revision;
                 }
                 Ok(Outcome::Loaded(pixels, name)) => self.load(ctx.clone(), pixels, name),
-                Ok(Outcome::DocumentOpened(doc, path)) => self.receive_document(ctx, doc, path),
+                Ok(Outcome::DocumentOpened(doc, path, version)) => {
+                    self.receive_document(ctx, doc, path, version)
+                }
                 Ok(Outcome::DocumentSaved(saved, revision)) => {
                     self.receive_document_save(ctx, saved, revision);
                 }
@@ -1055,7 +1035,8 @@ impl Framecraft {
         }
     }
     fn editor_mutation_allowed(&self) -> bool {
-        self.job.is_none()
+        self.picker.is_none()
+            && self.job.is_none()
             && self.pending.is_none()
             && self.pack.is_none()
             && !self.closing
@@ -1155,6 +1136,7 @@ impl Framecraft {
         self.editing_capture = None;
         self.editing_handle = None;
         self.document_path = None;
+        self.disk_version = None;
         self.selected = None;
         self.moving = None;
         self.drag = None;
@@ -1450,7 +1432,7 @@ impl Framecraft {
                             if icon_enabled(ui,self.editor_mutation_allowed(),"Close screenshot",Icon::Close).clicked(){self.request(ctx,Pending::CloseScreenshot);}
                             let ready = self.handoff_ready() && self.editor_mutation_allowed();
                             if icon_enabled(ui,ready,"Copy image",Icon::Copy).clicked() { self.export(ctx, true); }
-                            if self.editing_capture.is_none() && self.selecting_display.is_none()
+                            if self.editing_capture.is_none() && self.picker.is_none()
                                 && icon_enabled(ui,self.editor_mutation_allowed(),"Save Document",Icon::Save)
                                     .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
                                     .clicked()
@@ -1661,24 +1643,6 @@ impl Framecraft {
                 if self.doc.is_none() {
                     self.empty(ui, ctx);
                     return;
-                }
-                if self.selecting_display.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.label("Drag a crop around the content to capture repeatedly.");
-                        let label = if self.doc.as_ref().unwrap().crop.is_some() {
-                            "Use this area"
-                        } else {
-                            "Use full display"
-                        };
-                        if ui.button(label).clicked() {
-                            self.use_session_area();
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.selecting_display = None;
-                            self.page = Page::Session;
-                        }
-                    });
-                    ui.separator();
                 }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&self.name).size(15.0).strong());
@@ -2141,6 +2105,13 @@ impl Framecraft {
 
 impl Framecraft {
     fn request(&mut self, ctx: &egui::Context, action: Pending) {
+        if self.picker.is_some() {
+            match action {
+                Pending::Quit => self.dismiss_picker(),
+                Pending::CloseScreenshot => return self.dismiss_picker(),
+                _ => return,
+            }
+        }
         if self.setup.is_some() {
             self.notify("Finish or cancel Capture setup first.", false);
             return;
@@ -2157,7 +2128,7 @@ impl Framecraft {
         if replaces_document
             && self.doc.is_some()
             && (self.fresh_capture || self.revision != self.saved_revision)
-            && self.selecting_display.is_none()
+            && self.picker.is_none()
         {
             self.pending = Some(action);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -2172,7 +2143,7 @@ impl Framecraft {
             Pending::Open(path) => self.open_path_now(ctx, path),
             Pending::OpenDocument(path) => self.open_document_now(ctx, path),
             Pending::Capture(mode) => self.capture_now(ctx, mode),
-            Pending::SelectDisplay(display) => self.select_session_source_now(ctx, display),
+
             Pending::Session(handle, variant) => {
                 self.session.pause();
                 self.start_job(ctx, "Opening selected image variant…", move || {
@@ -2883,7 +2854,8 @@ impl Framecraft {
         if !capture_available {
             self.thumbnail.hide();
         }
-        let close_available = self.doc.is_some() && self.editor_mutation_allowed();
+        let close_available =
+            self.picker.is_some() || (self.doc.is_some() && self.editor_mutation_allowed());
         let mut actions = if let Some(controls) = &mut self.desktop {
             let actions = controls.poll_with_capture_hide(|| self.thumbnail.hide());
             // Carbon owns the active binding, so recording the same chord
@@ -2934,7 +2906,9 @@ impl Framecraft {
                     continue;
                 }
                 DesktopAction::CloseScreenshot => {
-                    if self.doc.is_some() && self.editor_mutation_allowed() {
+                    if self.picker.is_some()
+                        || (self.doc.is_some() && self.editor_mutation_allowed())
+                    {
                         self.request(ctx, Pending::CloseScreenshot);
                     }
                     continue;
@@ -2978,7 +2952,7 @@ impl Framecraft {
         }
         if self.session.take_started() {
             self.source_epoch = self.source_epoch.wrapping_add(1);
-            self.selecting_display = None;
+            self.picker = None;
             let result = self
                 .desktop
                 .as_mut()
@@ -3103,6 +3077,10 @@ impl Framecraft {
                     {
                         self.continue_after_save = true;
                         self.save_document(ctx, false);
+                    }
+                    if self.document_path.is_some() && ui.button("Save Document As…").clicked(){
+                        self.continue_after_save=true;
+                        self.save_document(ctx,true);
                     }
                     if self.document_path.is_none() && ui.button("Save PNG…").clicked() {
                         self.continue_after_save = true;
@@ -3410,6 +3388,10 @@ impl eframe::App for Framecraft {
         {
             self.pending = None;
             self.continue_after_save = false;
+        }
+        if self.picker.is_some() {
+            self.show_picker(ctx);
+            return;
         }
         self.shortcuts(ctx);
         if self.editor_mutation_allowed() {
@@ -4122,7 +4104,7 @@ mod tests {
         )))
         .unwrap();
         app.poll(&ctx);
-        assert!(app.selecting_display.is_none());
+        assert!(app.picker.is_none());
         assert!(app.doc.is_none());
         assert!(app.session.target.is_none());
     }
@@ -4306,14 +4288,17 @@ mod tests {
             width: 300,
             height: 150,
         };
-        app.doc.as_mut().unwrap().crop = Some(rect);
-        app.selecting_display = Some(2);
-        app.use_session_area();
+        let pixels = image::RgbaImage::new(800, 400);
+        complete(&mut app, &ctx, Ok(Outcome::RegionSource(pixels, 2, 0)));
+        assert!(!app.can_save_document() && !app.handoff_ready());
+        app.picker.as_mut().unwrap().selection = Some(rect);
+        app.confirm_picker();
+        assert_eq!(app.doc.as_ref().unwrap().source.dimensions(), (1120, 700));
         let target = app.session.target.unwrap();
         assert_eq!(target.display, 2);
         assert_eq!(target.region, rect);
         assert!(app.page == Page::Session);
-        assert!(app.selecting_display.is_none());
+        assert!(app.picker.is_none());
     }
 
     #[test]
