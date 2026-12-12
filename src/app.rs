@@ -1,4 +1,8 @@
+mod canvas;
+mod commands;
 mod document_io;
+mod inspector;
+use crate::appearance::{self, palette};
 mod handoff;
 mod history;
 use history::{Edits, History, Origin};
@@ -34,11 +38,6 @@ use std::{
 };
 
 const ACCENT: Color32 = Color32::from_rgb(39, 90, 223);
-const MUTED: Color32 = Color32::from_rgb(91, 99, 112);
-const INK: Color32 = Color32::from_rgb(30, 35, 43);
-const SURFACE: Color32 = Color32::from_rgb(246, 248, 251);
-const BORDER: Color32 = Color32::from_rgb(218, 222, 229);
-
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Select,
@@ -127,7 +126,7 @@ impl TextDraft {
             Some("Keep the label to 32 lines or fewer.")
         } else if self.text.chars().any(|c| c.is_control() && c != '\n') {
             Some("Remove tabs and other control characters. Line breaks are supported.")
-        } else if !self.size.is_finite() || !(editor::TEXT_SIZE_RANGE).contains(&self.size) {
+        } else if !self.size.is_finite() || !editor::TEXT_SIZE_RANGE.contains(&self.size) {
             Some("Choose a text size from 8 to 256 pixels.")
         } else {
             None
@@ -200,12 +199,15 @@ pub struct Framecraft {
     source_texture: Option<egui::TextureHandle>,
     preview_texture: Option<egui::TextureHandle>,
     tool: Tool,
+    inspector: bool,
     preview: bool,
     drag: Option<Point>,
     colour: Color32,
     stroke: f32,
+    line_draft: Option<inspector::LineDraft>,
     history: History,
     style_before: Option<Edits>,
+    status_page: Page,
     status: String,
     error: bool,
     job: Option<Job>,
@@ -247,38 +249,7 @@ impl Framecraft {
 
     fn with_context(ctx: &egui::Context, demo: bool) -> Self {
         install_mac_font(ctx);
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = SURFACE;
-        visuals.window_fill = Color32::WHITE;
-        visuals.override_text_color = Some(INK);
-        visuals.selection.bg_fill = Color32::from_rgb(218, 234, 255);
-        visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-        for widget in [
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-        ] {
-            widget.corner_radius = egui::CornerRadius::same(8);
-        }
-        visuals.widgets.inactive.bg_fill = Color32::WHITE;
-        visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(232, 240, 252);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(232, 240, 252);
-        ctx.set_visuals(visuals);
-        ctx.style_mut(|s| {
-            s.spacing.item_spacing = Vec2::new(10.0, 8.0);
-            s.spacing.button_padding = Vec2::new(12.0, 7.0);
-            s.spacing.interact_size.y = 30.0;
-            s.text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-            s.text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-            s.text_styles
-                .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
-            s.text_styles
-                .insert(egui::TextStyle::Heading, egui::FontId::proportional(22.0));
-        });
+        appearance::install(ctx);
         let mut app = Self {
             page: Page::Editor,
             session: SessionView::new(),
@@ -344,12 +315,15 @@ impl Framecraft {
             source_texture: None,
             preview_texture: None,
             tool: Tool::Select,
+            inspector: false,
             preview: false,
             drag: None,
             colour: ACCENT,
             stroke: 5.0,
+            line_draft: None,
             history: History::default(),
             style_before: None,
+            status_page: Page::Editor,
             status: "Ready to capture. Your images stay on this Mac.".into(),
             error: false,
             job: None,
@@ -364,6 +338,7 @@ impl Framecraft {
         app
     }
     fn notify(&mut self, text: impl Into<String>, error: bool) {
+        self.status_page = self.page;
         self.status = text.into();
         self.error = error;
     }
@@ -377,7 +352,7 @@ impl Framecraft {
         if let Some(job) = &self.ocr_job {
             job.cancelled.store(true, Ordering::Release);
         }
-        self.dirty = Some(Instant::now());
+        self.dirty = self.doc.as_ref().map(|_| Instant::now());
     }
     fn load(&mut self, ctx: egui::Context, pixels: image::RgbaImage, name: String) {
         self.install_document(ctx, Document::from_source(pixels), name);
@@ -405,6 +380,9 @@ impl Framecraft {
         self.source_texture = Some(texture(&ctx, "source", &doc.source));
         self.doc = Some(doc);
         self.name = name;
+        self.tool = Tool::Select;
+        self.inspector = false;
+        self.line_draft = None;
         self.history = History::default();
         self.style_before = None;
         self.preview_texture = None;
@@ -599,7 +577,10 @@ impl Framecraft {
             return;
         }
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg"])
+            .add_filter(
+                "Images and Framecraft documents",
+                &["png", "jpg", "jpeg", "framecraft"],
+            )
             .pick_file()
         {
             self.open_path(ctx, path);
@@ -832,7 +813,7 @@ impl Framecraft {
                         }
                         Err(error) => {
                             self.fresh_capture = true;
-                            self.notify(format!("Automatic save failed: {error} Your screenshot is open. Choose Save PNG to keep it."), true);
+                            self.notify(format!("Automatic save failed: {error} Your screenshot is open. Choose Export PNG to keep it."), true);
                         }
                     }
                 }
@@ -989,6 +970,13 @@ impl Framecraft {
         if !self.editor_mutation_allowed() || ctx.wants_keyboard_input() {
             return;
         }
+        // A held gesture owns the current edit until release or cancellation.
+        if self.drag.is_some() || self.moving.is_some() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.cancel_tool();
+            }
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.open_setup();
             return;
@@ -1051,6 +1039,8 @@ impl Framecraft {
             Page::Editor
         };
         self.doc = None;
+        self.line_draft = None;
+        self.inspector = false;
         self.source_texture = None;
         self.flat_texture = None;
         self.preview_texture = None;
@@ -1076,749 +1066,6 @@ impl Framecraft {
             false,
         );
     }
-    fn header(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("header")
-            .frame(egui::Frame::new().fill(SURFACE).inner_margin(14.0))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Framecraft").size(18.0).strong());
-                    ui.add_space(16.0);
-                    ui.add_enabled_ui(self.editor_mutation_allowed(),|ui|{ui.selectable_value(&mut self.page, Page::Editor, "Screenshot");ui.selectable_value(&mut self.page, Page::Session, "Sessions");});
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_enabled(ui, self.capture_available(), "Capture setup", Icon::Settings).clicked() { self.open_setup(); }
-                        ui.add_enabled_ui(self.capture_available(), |ui| {
-                            ui.menu_button("More Capture", |ui| {
-                                if ui_icons::button(ui, "Session & app shortcuts…", Icon::Keyboard, false).clicked() { self.open_settings(); ui.close_menu(); }
-                                if ui.button("Screen Access…").clicked() {
-                                    self.screen_access_open = true;
-                                    self.screen_access_status = capture::permission_status();
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                for (label, mode) in [("Capture Window…", CaptureMode::Window), ("Capture Screen", CaptureMode::Screen)] {
-                                    if ui.button(label).clicked() { ui.close_menu(); self.capture(ctx, mode); }
-                                }
-                                if self.last_capture.is_some() {
-                                    ui.separator();
-                                    if ui.button("Edit Last Capture…").clicked() { ui.close_menu(); self.edit_last_capture(ctx); }
-                                    if self.last_capture.as_ref().is_some_and(handoff::LastCapture::failed) && ui.button("Retry Last Output").clicked() { ui.close_menu(); self.retry_last_output(ctx); }
-                                    if ui.button("Clear Last Capture").clicked() { ui.close_menu(); self.clear_last_capture(); }
-                                }
-                            });
-                            if ui_icons::button(ui,"Capture Area…",Icon::Capture,false)
-                                .on_hover_text("Draw a rectangle on screen. Escape cancels. Command + Option + 4.").clicked() {
-                                self.capture(ctx, CaptureMode::Area);
-                            }
-                        });
-                    });
-                });
-                if self.screen_access_open {
-                    ui.separator();
-                    ui.heading("Screen Access");
-                    ui.label(capture::permission_guidance(self.screen_access_status));
-                    ui.add_enabled_ui(self.capture_available(), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Request Access").clicked() {
-                                self.screen_access_status = capture::request_permission();
-                            }
-                            if ui.button("Open System Settings").clicked() {
-                                if let Err(error) = capture::open_permission_settings() { self.notify(error, true); }
-                            }
-                            if ui.button("Check Again").clicked() {
-                                self.screen_access_status = capture::permission_status();
-                            }
-                            if ui.button("Close").clicked() { self.screen_access_open = false; }
-                        });
-                    });
-                    ui.label("After allowing access, quit and reopen Framecraft if macOS requests it. Capture starts only when you explicitly retry.");
-                    ui.collapsing("Which copy is running?", |ui| {
-                        ui.label(concat!("Framecraft ", env!("CARGO_PKG_VERSION")));
-                        if let Ok(path) = std::env::current_exe() { ui.label(path.display().to_string()); }
-                        ui.label("Use the copy in Applications. A Terminal or IDE launch can have a different permission identity. Updates to an ad-hoc-signed beta may require renewed approval.");
-                    });
-                }
-                if self.session.active() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("A capture session is active. Stop it in Sessions before taking a separate screenshot.").small().color(MUTED));
-                }
-                if self.page == Page::Editor && self.doc.is_some() {
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if icon_enabled(ui,self.editor_mutation_allowed(),"Open Image…",Icon::Folder).clicked() { self.open(ctx); }
-                        if self.fresh_capture || self.saved_revision != self.revision { ui.label(RichText::new("Unsaved edits").small().color(MUTED)); }
-                            if icon_enabled(ui,self.editor_mutation_allowed(),"Close screenshot",Icon::Close).clicked(){self.request(ctx,Pending::CloseScreenshot);}
-                            let ready = self.handoff_ready() && self.editor_mutation_allowed();
-                            if icon_enabled(ui,ready,"Copy image",Icon::Copy).clicked() { self.export(ctx, true); }
-                            if self.origin.session_path().is_none() && self.picker.is_none()
-                                && icon_enabled(ui,self.editor_mutation_allowed(),"Save Document",Icon::Save)
-                                    .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
-                                    .clicked()
-                            {
-                                self.save_document(ctx, false);
-                            }
-                            if icon_enabled(ui,ready,"Save PNG…",Icon::Save).clicked() { self.export(ctx, false); }
-                            if self.origin.session_path().is_some() && ui.add_enabled(ready, egui::Button::new("Save Edited Copy")).clicked() { self.save_edited_copy(ctx); }
-                            ui.add_enabled_ui(self.editor_mutation_allowed(), |ui| {
-                                ui.menu_button("More Actions", |ui| {
-                                    if ui.button("Open Document…").clicked() { ui.close_menu(); self.choose_document(ctx); }
-                                    if self.origin.document_path().is_some()
-                                        && ui.button("Save Document As…")
-                                            .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
-                                            .clicked()
-                                    {
-                                        ui.close_menu();
-                                        self.save_document(ctx, true);
-                                    }
-                                    if ui.add_enabled(self.ocr_job.is_none(), egui::Button::new("Copy Text…")).clicked() { ui.close_menu(); self.recognise(ctx); }
-                                    if ui.add_enabled(self.handoff_ready(), egui::Button::new("Drag Image File…")).clicked() {
-                                        ui.close_menu();
-                                        let doc = self.doc.clone().unwrap();
-                                        let revision = self.revision;
-                                        self.start_job(ctx, "Preparing image file…", move || prepare_drag(Snapshot::current(&doc)?, Some(revision), "Current edits".into()));
-                                    }
-                                    if let Some(path) = self.origin.session_path().cloned() {
-                                        if ui.button("Reveal Saved Image in Finder").on_hover_text("Shows the saved file; unsaved edits are not included.").clicked() { ui.close_menu(); self.reveal(ctx, &path); }
-                                    }
-                                });
-                            });
-                    });
-                }
-            });
-    }
-    fn toolrail(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("tools")
-            .exact_width(132.)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(SURFACE).inner_margin(8.))
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(self.editor_mutation_allowed(), |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        section(ui, "Tools");
-                        for (tool, label, icon) in [
-                            (Tool::Select, "Select", Icon::Select),
-                            (Tool::Highlight, "Highlight", Icon::Highlight),
-                            (Tool::Pixelate, "Pixelate", Icon::Pixelate),
-                            (Tool::Redact, "Redact", Icon::Redact),
-                            (Tool::Arrow, "Arrow", Icon::Arrow),
-                            (Tool::Box, "Rectangle", Icon::Rectangle),
-                            (Tool::Pen, "Draw", Icon::Pen),
-                            (Tool::Text, "Text", Icon::Text),
-                            (Tool::Step, "Step", Icon::Step),
-                            (Tool::Crop, "Crop", Icon::Crop),
-                        ] {
-                            if ui_icons::full_width(ui, label, icon, self.tool == tool).clicked() {
-                                self.cancel_tool();
-                                self.selected = None;
-                                self.tool = tool;
-                                self.preview = false;
-                                self.notify(
-                                    match tool {
-                                        Tool::Select => "Select a mark to adjust it.".into(),
-                                        Tool::Text => "Click the image where the text should go, then type your label.".into(),
-                                        Tool::Step => "Click the image to place a numbered step.".into(),
-                                        _ => format!(
-                                            "{label}: drag to draw. Escape cancels a held gesture."
-                                        ),
-                                    },
-                                    false,
-                                );
-                            }
-                        }
-                        ui.separator();
-                        ui.add_enabled_ui(!self.history.undo.is_empty(), |ui| {
-                            if ui_icons::full_width(ui, "Undo", Icon::Undo, false).clicked() {
-                                self.undo(false);
-                            }
-                        });
-                        ui.add_enabled_ui(!self.history.redo.is_empty(), |ui| {
-                            if ui_icons::full_width(ui, "Redo", Icon::Redo, false).clicked() {
-                                self.undo(true);
-                            }
-                        });
-                    });
-                });
-            });
-    }
-    fn sidebar(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("properties")
-            .exact_width(236.)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(250, 251, 253))
-                    .inner_margin(16.),
-            )
-            .show(ctx, |ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                if !self.editor_mutation_allowed() {
-                    ui.disable();
-                }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.property_controls(ui);
-                    self.annotation_controls(ui);
-                    if self.tool != Tool::Select {
-                        ui.separator();
-                        if ui_icons::button(ui, "Cancel tool", Icon::Cancel, false).clicked() {
-                            self.cancel_tool();
-                        }
-                        ui.label(
-                            RichText::new(
-                                "Escape cancels a held drag. Undo reverses a completed mark.",
-                            )
-                            .small()
-                            .color(MUTED),
-                        );
-                    }
-                    ui.add_space(16.0);
-                    let mut changed = false;
-                    let before = self.doc.as_ref().map(Edits::read);
-                    egui::CollapsingHeader::new("Background & framing").show(ui, |ui| {
-                        if let Some(doc) = self.doc.as_mut() {
-                            ui.horizontal_wrapped(|ui| {
-                                for theme in
-                                    [Theme::Midnight, Theme::Lagoon, Theme::Paper, Theme::Sunset]
-                                {
-                                    if ui
-                                        .selectable_label(doc.style.theme == theme, theme.label())
-                                        .clicked()
-                                    {
-                                        doc.style.theme = theme;
-                                        changed = true;
-                                    }
-                                }
-                            });
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(&mut doc.style.padding, 0..=180)
-                                        .text("Padding"),
-                                )
-                                .changed();
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(&mut doc.style.radius, 0..=64)
-                                        .text("Corners"),
-                                )
-                                .changed();
-                            changed |= ui.checkbox(&mut doc.style.shadow, "Soft shadow").changed();
-                            if ui
-                                .button("Bare pixels")
-                                .on_hover_text("No background, corners or shadow.")
-                                .clicked()
-                            {
-                                doc.style.padding = 0;
-                                doc.style.radius = 0;
-                                doc.style.shadow = false;
-                                changed = true;
-                            }
-                            if doc.crop.is_some() && ui.button("Reset crop").clicked() {
-                                doc.crop = None;
-                                changed = true;
-                            }
-                        } else {
-                            ui.label(
-                                RichText::new("Capture or open an image to set its style.")
-                                    .color(MUTED),
-                            );
-                        }
-                    });
-                    if changed {
-                        if self.style_before.is_none() {
-                            self.style_before = before;
-                        }
-                        self.changed();
-                    }
-                    if !ctx.input(|i| i.pointer.any_down()) {
-                        if let Some(before) = self.style_before.take() {
-                            self.push_edit(before);
-                        }
-                    }
-                    ui.add_space(24.0);
-                    ui.separator();
-                    ui.label(
-                        RichText::new(
-                            "Edits apply to the copy you save. Your original is retained.",
-                        )
-                        .small()
-                        .color(MUTED),
-                    );
-                });
-            });
-    }
-    fn canvas(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(232, 237, 244))
-                    .inner_margin(24.0),
-            )
-            .show(ctx, |ui| {
-                if !self.editor_mutation_allowed(){ui.disable();}
-                if self.doc.is_none() {
-                    self.empty(ui, ctx);
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.name).size(15.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.selectable_value(&mut self.preview, true, "Export preview");
-                        ui.selectable_value(&mut self.preview, false, "Edit source");
-                    });
-                });
-                ui.add_space(16.0);
-                let texture = if self.preview {
-                    self.preview_texture.as_ref()
-                } else {
-                    self.flat_texture.as_ref().or_else(|| self.doc.as_ref().filter(|d|d.annotations.is_empty()).and(self.source_texture.as_ref()))
-                };
-                let available = ui.available_size() - Vec2::new(0.0, 35.0);
-                let size = texture.map(|texture|texture.size_vec2()).unwrap_or_else(|| {
-                    let doc=self.doc.as_ref().unwrap();Vec2::new(doc.source.width() as f32,doc.source.height() as f32)
-                });
-                let scale = (available.x / size.x).min(available.y / size.y).max(0.01);
-                let displayed = size * scale;
-                let (space, _) = ui.allocate_exact_size(available, Sense::hover());
-                let rect = egui::Rect::from_center_size(space.center(), displayed);
-                let response = ui.interact(rect, ui.id().with("canvas"), Sense::click_and_drag());
-                if let Some(texture)=texture {
-                    ui.painter().image(texture.id(),rect,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.0,1.0)),Color32::WHITE);
-                } else {
-                    ui.painter().rect_filled(rect,0.0,INK);
-                    ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"Updating image preview…",egui::FontId::proportional(16.0),MUTED);
-                }
-                if !self.preview {
-                    self.paint_selection(ui, rect);
-                    let doc = self.doc.as_ref().unwrap();
-                    let w = doc.source.width();
-                    let h = doc.source.height();
-                    let point = |pos: Pos2| source_point(pos, rect, w, h);
-                    if response.clicked() {
-                        if let Some(pos)=response.interact_pointer_pos() {
-                            let p=point(pos);
-                            match self.tool {
-                                Tool::Select => { self.selected=editor::hit_test(&self.doc.as_ref().unwrap().annotations,p,6.0/scale); self.sync_selected(); if response.double_clicked() { self.begin_text_edit(); } }
-                                Tool::Text | Tool::Step => self.place_annotation(p),
-                                _ => {}
-                            }
-                        }
-                    }
-                    if response.drag_started() {
-                        self.drag = ctx.input(|i| i.pointer.press_origin()).map(point);
-                        self.freehand.clear();
-                        if let Some(p)=self.drag {
-                            if self.tool==Tool::Select {
-                                self.selected=editor::hit_test(&self.doc.as_ref().unwrap().annotations,p,6.0/scale);
-                                self.sync_selected();
-                                self.moving=self.selected.and_then(|i|self.doc.as_ref()?.annotations.get(i).cloned());
-                                if self.moving.is_some() {self.begin_move();}
-                            } else {self.freehand.push(p);}
-                        }
-                    }
-                    if let (Some(start), Some(pos)) = (self.drag, response.interact_pointer_pos()) {
-                        let end = point(pos);
-                        if self.tool==Tool::Select {
-                            if let (Some(mut mark),Some(index))=(self.moving.clone(),self.selected) {
-                                if editor::translate_annotation(&mut mark,Point{x:end.x-start.x,y:end.y-start.y},w,h).is_ok() {
-                                    self.doc.as_mut().unwrap().annotations[index]=mark; self.changed();
-                                }
-                            }
-                        } else if self.tool!=Tool::Text && self.tool!=Tool::Step {
-                            if self.tool == Tool::Pen && self.freehand.len() < 10_000 && self.freehand.last().is_none_or(|p| (p.x-end.x).hypot(p.y-end.y)>1.0) {self.freehand.push(end);}
-                            self.paint_draft(ui,rect,start,end);
-                            if response.drag_stopped() {
-                                if self.tool==Tool::Pen {self.commit_pen();}
-                                else if (start.x-end.x).abs()+(start.y-end.y).abs()>3.0 {self.commit(start,end);}
-                            }
-                        }
-                        if response.drag_stopped() {self.drag=None;if self.moving.is_some(){self.finish_move();}}
-                    }
-                    if !ctx.input(|i| i.pointer.any_down()) {
-                        self.drag = None;
-                        self.freehand.clear();
-                    }
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new(if self.origin.session_path().is_some() {
-                        "Save edited copy creates a new PNG. The unedited original stays in your session folder."
-                    } else if self.preview {
-                        "Preview of the image you will copy or save."
-                    } else {
-                        "Edit the original. Crop and redactions are applied to every export."
-                    })
-                    .small()
-                    .color(MUTED),
-                );
-            });
-    }
-    fn empty(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.add_space((ui.available_height() * 0.10).max(16.0));
-        ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(72.0, 60.0), Sense::hover());
-            let outline = rect.shrink(8.0);
-            ui.painter().rect_stroke(
-                outline,
-                10.0,
-                Stroke::new(2.5_f32, ACCENT),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().line_segment(
-                [
-                    outline.center() - Vec2::new(9.0, 0.0),
-                    outline.center() + Vec2::new(9.0, 0.0),
-                ],
-                Stroke::new(2.0_f32, ACCENT),
-            );
-            ui.painter().line_segment(
-                [
-                    outline.center() - Vec2::new(0.0, 9.0),
-                    outline.center() + Vec2::new(0.0, 9.0),
-                ],
-                Stroke::new(2.0_f32, ACCENT),
-            );
-            ui.add_space(18.0);
-            ui.label(RichText::new("Take a screenshot").size(30.0).strong());
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Choose an area. Then copy, save or annotate it.")
-                    .size(16.0)
-                    .color(MUTED),
-            );
-            ui.add_space(26.0);
-            if ui
-                .add_enabled(
-                    self.capture_available(),
-                    egui::Button::new(
-                        RichText::new("Capture Area…")
-                            .size(16.0)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(ACCENT)
-                    .min_size(Vec2::new(210.0, 44.0)),
-                )
-                .clicked()
-            {
-                self.capture(ctx, CaptureMode::Area);
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Drag a rectangle on screen. Press Escape to cancel.")
-                    .small()
-                    .color(MUTED),
-            );
-            ui.add_space(20.0);
-            ui.horizontal(|ui| {
-                let gap = ((ui.available_width() - 518.0) / 2.0).max(0.0);
-                ui.add_space(gap);
-                ui.add_enabled_ui(self.capture_available(), |ui| {
-                    if ui_icons::sized_button(
-                        ui,
-                        "Capture Window…",
-                        Icon::Window,
-                        false,
-                        Some(166.0),
-                    )
-                    .clicked()
-                    {
-                        self.capture(ctx, CaptureMode::Window);
-                    }
-                    if ui_icons::sized_button(
-                        ui,
-                        "Capture Screen",
-                        Icon::Screen,
-                        false,
-                        Some(166.0),
-                    )
-                    .clicked()
-                    {
-                        self.capture(ctx, CaptureMode::Screen);
-                    }
-                });
-                if ui
-                    .add_enabled_ui(self.editor_mutation_allowed(), |ui| {
-                        ui_icons::sized_button(ui, "Open Image…", Icon::Folder, false, Some(166.0))
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.open(ctx);
-                }
-                if ui
-                    .add_enabled_ui(self.editor_mutation_allowed(), |ui| {
-                        ui_icons::sized_button(
-                            ui,
-                            "Open Document…",
-                            Icon::Folder,
-                            false,
-                            Some(166.0),
-                        )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.choose_document(ctx);
-                }
-            });
-            ui.add_space(22.0);
-            if self.quick_settings.setup_complete {
-                ui.label(
-                    self.quick_shortcut_state
-                        .description(&self.quick_settings.shortcut_label()),
-                );
-            } else if ui_icons::button(ui, "Set up shortcuts & saving", Icon::Settings, false)
-                .clicked()
-            {
-                self.open_setup();
-            }
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("Also available from the Framecraft icon in your Mac’s menu bar.")
-                    .color(MUTED),
-            );
-            ui.add_space(8.0);
-            if ui
-                .link("Collect several screenshots in a session")
-                .clicked()
-            {
-                self.page = Page::Session;
-            }
-            ui.add_space(8.0);
-            if ui.link("Try the editor with a sample image").clicked() {
-                self.load(ctx.clone(), editor::demo_image(), "Sample image".into());
-            }
-            ui.add_space(24.0);
-            ui.label(
-                RichText::new("Or drop a PNG or JPEG into this window.")
-                    .small()
-                    .color(MUTED),
-            );
-        });
-    }
-    fn commit(&mut self, from: Point, to: Point) {
-        if (self.tool == Tool::Pixelate
-            && ((from.x - to.x).abs() < 2.0 || (from.y - to.y).abs() < 2.0))
-            || self.tool == Tool::Select
-            || (self.tool != Tool::Arrow
-                && ((from.x - to.x).abs() < 1.0 || (from.y - to.y).abs() < 1.0))
-        {
-            return;
-        }
-        self.checkpoint();
-        let doc = self.doc.as_mut().unwrap();
-        let colour = self.colour.to_srgba_unmultiplied();
-        let rect = pixel_rect(from, to);
-        match self.tool {
-            Tool::Arrow => doc.annotations.push(Annotation::Arrow {
-                from,
-                to,
-                colour,
-                width: self.stroke,
-            }),
-            Tool::Box => doc.annotations.push(Annotation::Rectangle {
-                rect,
-                colour,
-                width: self.stroke.round() as u32,
-            }),
-            Tool::Redact => doc.annotations.push(Annotation::Redact { rect }),
-            Tool::Crop => doc.crop = Some(rect),
-            Tool::Pixelate => doc.annotations.push(Annotation::Pixelate {
-                rect,
-                block_size: self.pixelate_block,
-            }),
-            Tool::Highlight => doc.annotations.push(Annotation::Highlight {
-                rect,
-                colour: [
-                    self.highlight_colour[0],
-                    self.highlight_colour[1],
-                    self.highlight_colour[2],
-                    80,
-                ],
-            }),
-            Tool::Select | Tool::Pen | Tool::Text | Tool::Step => {}
-        }
-        self.changed();
-    }
-    fn commit_pen(&mut self) {
-        if self.freehand.is_empty() {
-            return;
-        }
-        self.checkpoint();
-        if let Some(d) = self.doc.as_mut() {
-            d.annotations.push(Annotation::Freehand {
-                points: std::mem::take(&mut self.freehand),
-                colour: self.colour.to_srgba_unmultiplied(),
-                width: self.stroke,
-            });
-        }
-        self.changed();
-    }
-    fn paint_selection(&self, ui: &egui::Ui, canvas: egui::Rect) {
-        let doc = self.doc.as_ref().unwrap();
-        if let Some(a) = self.selected.and_then(|i| doc.annotations.get(i)) {
-            if let Some((min, max)) = editor::annotation_bounds(a) {
-                ui.painter().rect_stroke(
-                    egui::Rect::from_min_max(self.map(canvas, min), self.map(canvas, max)),
-                    0.0,
-                    Stroke::new(2.0_f32, ACCENT),
-                    egui::StrokeKind::Outside,
-                );
-            }
-        }
-        for mark in &doc.annotations {
-            if matches!(mark, Annotation::Redact { .. }) {
-                self.paint_annotation(ui, canvas, mark);
-            }
-        }
-        if let Some(crop) = doc.crop {
-            ui.painter().rect_stroke(
-                self.map_rect(canvas, crop),
-                0.0,
-                Stroke::new(2.0_f32, Color32::WHITE),
-                egui::StrokeKind::Inside,
-            );
-        }
-    }
-    fn map(&self, canvas: egui::Rect, p: Point) -> Pos2 {
-        let d = self.doc.as_ref().unwrap();
-        Pos2::new(
-            canvas.left() + p.x / d.source.width() as f32 * canvas.width(),
-            canvas.top() + p.y / d.source.height() as f32 * canvas.height(),
-        )
-    }
-    fn map_rect(&self, canvas: egui::Rect, r: Rect) -> egui::Rect {
-        egui::Rect::from_min_max(
-            self.map(
-                canvas,
-                Point {
-                    x: r.x as f32,
-                    y: r.y as f32,
-                },
-            ),
-            self.map(
-                canvas,
-                Point {
-                    x: (r.x + r.width) as f32,
-                    y: (r.y + r.height) as f32,
-                },
-            ),
-        )
-    }
-    fn paint_annotation(&self, ui: &egui::Ui, canvas: egui::Rect, a: &Annotation) {
-        let p = ui.painter_at(canvas);
-        let scale = canvas.width() / self.doc.as_ref().unwrap().source.width() as f32;
-        match a {
-            Annotation::Text { .. } | Annotation::Step { .. } | Annotation::Pixelate { .. } => {} // Composited by the shared raster renderer.
-            Annotation::Highlight { rect, colour } => {
-                p.rect_filled(
-                    self.map_rect(canvas, *rect),
-                    0.0,
-                    Color32::from_rgba_unmultiplied(colour[0], colour[1], colour[2], colour[3]),
-                );
-            }
-            Annotation::Freehand {
-                points,
-                colour,
-                width,
-            } => {
-                let stroke = Stroke::new(
-                    (*width * scale).max(1.0),
-                    Color32::from_rgba_unmultiplied(colour[0], colour[1], colour[2], colour[3]),
-                );
-                if points.len() == 1 {
-                    p.circle_filled(
-                        self.map(canvas, points[0]),
-                        stroke.width / 2.0,
-                        stroke.color,
-                    );
-                } else {
-                    p.add(egui::Shape::line(
-                        points.iter().map(|pt| self.map(canvas, *pt)).collect(),
-                        stroke,
-                    ));
-                }
-            }
-            Annotation::Arrow {
-                from,
-                to,
-                colour,
-                width,
-            } => {
-                let from = self.map(canvas, *from);
-                let to = self.map(canvas, *to);
-                p.arrow(
-                    from,
-                    to - from,
-                    Stroke::new(
-                        (width * scale).max(1.0),
-                        Color32::from_rgba_unmultiplied(colour[0], colour[1], colour[2], colour[3]),
-                    ),
-                );
-            }
-            Annotation::Rectangle {
-                rect,
-                colour,
-                width,
-            } => {
-                p.rect_stroke(
-                    self.map_rect(canvas, *rect),
-                    0.0,
-                    Stroke::new(
-                        (*width as f32 * scale).max(1.0),
-                        Color32::from_rgba_unmultiplied(colour[0], colour[1], colour[2], colour[3]),
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            Annotation::Redact { rect } => {
-                p.rect_filled(
-                    self.map_rect(canvas, *rect),
-                    0.0,
-                    Color32::from_rgb(20, 24, 30),
-                );
-            }
-        }
-    }
-    fn paint_draft(&self, ui: &egui::Ui, canvas: egui::Rect, from: Point, to: Point) {
-        let annotation = match self.tool {
-            Tool::Pen => Annotation::Freehand {
-                points: self.freehand.clone(),
-                colour: self.colour.to_srgba_unmultiplied(),
-                width: self.stroke,
-            },
-            Tool::Highlight => {
-                let c = self.highlight_colour;
-                Annotation::Highlight {
-                    rect: pixel_rect(from, to),
-                    colour: [c[0], c[1], c[2], 80],
-                }
-            }
-            Tool::Arrow => Annotation::Arrow {
-                from,
-                to,
-                colour: self.colour.to_srgba_unmultiplied(),
-                width: self.stroke,
-            },
-            Tool::Redact => Annotation::Redact {
-                rect: pixel_rect(from, to),
-            },
-            _ => Annotation::Rectangle {
-                rect: pixel_rect(from, to),
-                colour: self.colour.to_srgba_unmultiplied(),
-                width: self.stroke as u32,
-            },
-        };
-        self.paint_annotation(ui, canvas, &annotation);
-        // Even a live annotation preview cannot reveal an existing redaction.
-        for a in &self.doc.as_ref().unwrap().annotations {
-            if matches!(a, Annotation::Redact { .. }) {
-                self.paint_annotation(ui, canvas, a);
-            }
-        }
-    }
-}
-
-impl Framecraft {
     fn request(&mut self, ctx: &egui::Context, action: Pending) {
         if self.picker.is_some() {
             match action {
@@ -1875,10 +1122,12 @@ impl Framecraft {
         }
     }
     fn sync_selected(&mut self) {
+        self.line_draft = None;
         if let Some(mark) = self
             .selected
             .and_then(|i| self.doc.as_ref()?.annotations.get(i))
         {
+            self.line_draft = inspector::LineDraft::read(mark);
             match mark {
                 Annotation::Text {
                     font_size, colour, ..
@@ -2058,344 +1307,6 @@ impl Framecraft {
                 Ok(false) => {}
                 Err(error) => self.notify(error, true),
             }
-        }
-    }
-    fn property_controls(&mut self, ui: &mut egui::Ui) {
-        let selected = self
-            .selected
-            .and_then(|i| self.doc.as_ref()?.annotations.get(i));
-        if self.tool == Tool::Text || matches!(selected, Some(Annotation::Text { .. })) {
-            return; // Text has its own labelled editor rather than unrelated mark controls.
-        }
-        let highlight = matches!(selected, Some(Annotation::Highlight { .. }))
-            || (selected.is_none() && self.tool == Tool::Highlight);
-        let pixelate = matches!(selected, Some(Annotation::Pixelate { .. }))
-            || (selected.is_none() && self.tool == Tool::Pixelate);
-        section(
-            ui,
-            if self.selected.is_some() {
-                "Selected mark"
-            } else {
-                "Next tool"
-            },
-        );
-        if highlight {
-            ui.heading(if self.selected.is_some() {
-                "Selected highlight"
-            } else {
-                "Next highlight"
-            });
-            ui.label("Highlight colour");
-            ui.horizontal_wrapped(|ui| {
-                for (name, rgb) in [
-                    ("Yellow", [255, 212, 71]),
-                    ("Green", [135, 217, 137]),
-                    ("Cyan", [112, 213, 228]),
-                    ("Blue", [131, 169, 250]),
-                    ("Pink", [239, 152, 190]),
-                    ("Orange", [244, 174, 107]),
-                ] {
-                    let button = egui::Button::new(name)
-                        .fill(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
-                        .selected(self.highlight_value() == rgb);
-                    let response = ui.add(button);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::Button,
-                            ui.is_enabled(),
-                            self.highlight_value() == rgb,
-                            name,
-                        )
-                    });
-                    if response.clicked() {
-                        self.set_highlight_colour(rgb);
-                    }
-                }
-            });
-            let custom = ui.button("Custom colour…");
-            if custom.clicked() {
-                self.colour_return = Some(custom.id);
-                self.begin_colour();
-            }
-            ui.label(
-                RichText::new("Highlights stay translucent.")
-                    .small()
-                    .color(MUTED),
-            );
-        } else if pixelate {
-            ui.heading(if self.selected.is_some() {
-                "Selected pixelation"
-            } else {
-                "Next pixelation"
-            });
-            let mut value = self.block_value();
-            let slider = ui.add(
-                egui::Slider::new(&mut value, 2..=128)
-                    .text("Block size")
-                    .show_value(false),
-            );
-            if slider.changed() {
-                self.preview_block(value);
-            }
-            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
-                self.finish_block(true);
-            }
-            let id = ui.make_persistent_id("pixelation-number");
-            if !ui.memory(|m| m.has_focus(id)) && self.property_block_before.is_none() {
-                self.block_input = self.block_value().to_string();
-            }
-            let block_label = ui.label("Block size in original-image pixels");
-            let input = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.block_input)
-                        .id(id)
-                        .desired_width(90.)
-                        .char_limit(4),
-                )
-                .labelled_by(block_label.id);
-            if input.gained_focus() {
-                self.begin_block();
-            }
-            if input.changed() {
-                if let Some(value) = self.parse_block_input() {
-                    self.preview_block(value);
-                }
-            }
-            let escape = (input.has_focus() || input.lost_focus())
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            let enter = (input.has_focus() || input.lost_focus())
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            if escape {
-                self.finish_block(false);
-                self.block_error = None;
-                ui.memory_mut(|m| m.surrender_focus(id));
-            } else if enter {
-                if self.parse_block_input().is_some() {
-                    self.finish_block(true);
-                    ui.memory_mut(|m| m.surrender_focus(id));
-                } else {
-                    input.request_focus();
-                }
-            } else if input.lost_focus() {
-                let valid = self.parse_block_input().is_some();
-                self.finish_block(valid);
-            }
-            if let Some(error) = &self.block_error {
-                ui.colored_label(Color32::from_rgb(173, 52, 52), error);
-            }
-            ui.label("Original-image pixels. Larger blocks hide more detail.");
-            ui.label(
-                RichText::new("Use Redact for a solid cover. The original is retained.")
-                    .small()
-                    .color(MUTED),
-            );
-        } else if matches!(self.tool, Tool::Arrow | Tool::Box | Tool::Pen) {
-            ui.horizontal(|ui| {
-                ui.label("Colour");
-                ui.color_edit_button_srgba(&mut self.colour);
-            });
-            if matches!(self.tool, Tool::Arrow | Tool::Box | Tool::Pen) {
-                ui.add(egui::Slider::new(&mut self.stroke, 2.0..=16.0).text("Weight"));
-            }
-        } else {
-            ui.heading(if self.tool == Tool::Redact {
-                "Redact"
-            } else {
-                "Screenshot"
-            });
-            ui.label("Select a mark to adjust it, or choose a tool.");
-        }
-        if self.selected.is_some() {
-            ui.label(
-                RichText::new("Edits change this mark.")
-                    .small()
-                    .color(MUTED),
-            );
-        } else {
-            ui.label(
-                RichText::new("Properties apply to the next mark you draw.")
-                    .small()
-                    .color(MUTED),
-            );
-        }
-        if matches!(self.tool, Tool::Highlight | Tool::Pixelate | Tool::Redact)
-            && ui
-                .button("Add centred region")
-                .on_hover_text(
-                    "Keyboard alternative to drawing; use Select and arrow keys to move it.",
-                )
-                .clicked()
-        {
-            if let Some(d) = &self.doc {
-                let w = d.source.width() as f32;
-                let h = d.source.height() as f32;
-                let count = self.doc.as_ref().unwrap().annotations.len();
-                self.commit(
-                    Point {
-                        x: w * 0.3,
-                        y: h * 0.4,
-                    },
-                    Point {
-                        x: w * 0.7,
-                        y: h * 0.6,
-                    },
-                );
-                if self.doc.as_ref().unwrap().annotations.len() > count {
-                    self.selected = Some(count);
-                    self.tool = Tool::Select;
-                } else {
-                    self.notify("Choose a region at least 2 by 2 pixels.", false);
-                }
-            }
-        }
-    }
-    fn annotation_controls(&mut self, ui: &mut egui::Ui) {
-        let selected_text = self.selected.is_some_and(|i| {
-            matches!(
-                self.doc.as_ref().and_then(|d| d.annotations.get(i)),
-                Some(Annotation::Text { .. })
-            )
-        });
-        let selected_step = self.selected.is_some_and(|i| {
-            matches!(
-                self.doc.as_ref().and_then(|d| d.annotations.get(i)),
-                Some(Annotation::Step { .. })
-            )
-        });
-        if selected_text {
-            ui.heading("Text label");
-            ui.label("Edit the wording, size and colour together.");
-            if ui.button("Edit text…").clicked() {
-                self.begin_text_edit();
-            }
-            ui.label("You can also double-click a label on the image.");
-        } else if self.tool == Tool::Text {
-            ui.heading("Add text");
-            ui.label("Click where the label should go, then type your text.");
-            if ui.button("Add text at centre…").clicked() {
-                if let Some(doc) = &self.doc {
-                    self.place_annotation(Point {
-                        x: doc.source.width() as f32 * 0.5,
-                        y: doc.source.height() as f32 * 0.5,
-                    });
-                }
-            }
-        }
-        if self.tool == Tool::Step || selected_step {
-            ui.label("Step properties");
-            ui.add(egui::Slider::new(&mut self.text_size, editor::TEXT_SIZE_RANGE).text("Size"));
-            ui.add(
-                egui::DragValue::new(&mut self.step_number)
-                    .range(1..=9999)
-                    .prefix("Step "),
-            );
-            ui.horizontal(|ui| {
-                ui.label("Step colour");
-                ui.color_edit_button_srgba(&mut self.colour);
-            });
-            if selected_step && ui.button("Apply step changes").clicked() {
-                self.checkpoint();
-                if let Some(Annotation::Step {
-                    number,
-                    radius,
-                    colour,
-                    ..
-                }) = self
-                    .selected
-                    .and_then(|i| self.doc.as_mut()?.annotations.get_mut(i))
-                {
-                    *number = self.step_number;
-                    *radius = self.text_size.max(8.0);
-                    *colour = self.colour.to_srgba_unmultiplied();
-                }
-                self.changed();
-            }
-        }
-        let names = self
-            .doc
-            .as_ref()
-            .map(|d| {
-                d.annotations
-                    .iter()
-                    .enumerate()
-                    .map(|(i, a)| {
-                        format!(
-                            "{}: {}",
-                            i + 1,
-                            match a {
-                                Annotation::Text { .. } => "Text",
-                                Annotation::Step { .. } => "Step",
-                                Annotation::Arrow { .. } => "Arrow",
-                                Annotation::Rectangle { .. } => "Rectangle",
-                                Annotation::Highlight { .. } => "Highlight",
-                                Annotation::Freehand { .. } => "Drawing",
-                                Annotation::Redact { .. } => "Redaction",
-                                Annotation::Pixelate { .. } => "Pixelation",
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if !names.is_empty() {
-            let mark_label = ui.label("Select mark");
-            let mark_combo = egui::ComboBox::from_id_salt("selected-annotation")
-                .width(ui.available_width() - 8.0)
-                .selected_text(
-                    self.selected
-                        .and_then(|i| names.get(i))
-                        .map_or("None", String::as_str),
-                )
-                .show_ui(ui, |ui| {
-                    for (i, name) in names.iter().enumerate() {
-                        if ui
-                            .selectable_value(&mut self.selected, Some(i), name)
-                            .changed()
-                        {
-                            self.tool = Tool::Select;
-                            self.sync_selected();
-                        }
-                    }
-                })
-                .response
-                .labelled_by(mark_label.id);
-            mark_combo.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::ComboBox,
-                    ui.is_enabled(),
-                    "Select mark",
-                )
-            });
-            if ui
-                .add_enabled(
-                    self.selected.is_some(),
-                    egui::Button::new("Delete selected mark"),
-                )
-                .clicked()
-            {
-                self.delete_selected();
-            }
-            egui::Grid::new("nudge-mark").num_columns(2).show(ui, |ui| {
-                for (index, (name, delta)) in [
-                    ("Left", Point { x: -1.0, y: 0.0 }),
-                    ("Right", Point { x: 1.0, y: 0.0 }),
-                    ("Up", Point { x: 0.0, y: -1.0 }),
-                    ("Down", Point { x: 0.0, y: 1.0 }),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if ui
-                        .add_sized([86.0, 30.0], egui::Button::new(name))
-                        .clicked()
-                    {
-                        self.move_selected(delta);
-                    }
-                    if index % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
-            });
         }
     }
     fn recognise(&mut self, ctx: &egui::Context) {
@@ -2784,33 +1695,7 @@ impl Framecraft {
             }
         }
         if self.pending.is_some() && !self.closing {
-            egui::Window::new("Save this screenshot before closing?").collapsible(false).resizable(false).show(ctx,|ui| {
-                ui.label("Keep this revision before leaving the editor.");
-                ui.add_enabled_ui(self.job.is_none(),|ui| {ui.horizontal_wrapped(|ui| {
-                    if self.can_save_document()
-                        && ui.button("Save Document")
-                            .on_hover_text("Keeps original pixels, including areas cropped or redacted.")
-                            .clicked()
-                    {
-                        self.continue_after_save = true;
-                        self.save_document(ctx, false);
-                    }
-                    if self.origin.document_path().is_some() && ui.button("Save Document As…").clicked(){
-                        self.continue_after_save=true;
-                        self.save_document(ctx,true);
-                    }
-                    if self.origin.document_path().is_none() && ui.button("Save PNG…").clicked() {
-                        self.continue_after_save = true;
-                        if self.origin.session_path().is_some() {
-                            self.save_edited_copy(ctx);
-                        } else {
-                            self.export(ctx,false);
-                        }
-                    }
-                    if ui.button("Discard changes").clicked() {self.continue_after_save=false;if let Some(action)=self.pending.take(){self.execute(ctx,action);}}
-                    if ui.button("Cancel").clicked() {self.pending=None;self.continue_after_save=false;}
-                });});
-            });
+            self.confirm_close(ctx);
         }
         if let Some(job) = &self.ocr_job {
             let cancelled = job.cancelled.clone();
@@ -2915,19 +1800,19 @@ impl Framecraft {
                 .vscroll(true).max_height((ctx.screen_rect().height() - 90.0).max(240.0))
                 .show(ctx, |ui| {
                     ui.label("Command (⌘) and Option (⌥) are the keys beside the space bar.");
-                    ui.label(RichText::new("You can always use the Capture Area button or menu bar icon.").color(MUTED));
+                    ui.label(RichText::new("You can always use the Capture Area button or menu bar icon.").color(palette(ui.ctx()).secondary));
                     ui.label(self.quick_shortcut_state.description(&self.quick_settings.shortcut_label()));
                     ui.add_space(12.0);
                     ui.strong("Screenshot commands");
-                    ui.label(RichText::new("While Framecraft is the active application").small().color(MUTED));
+                    ui.label(RichText::new("While Framecraft is the active application").small().color(palette(ui.ctx()).secondary));
                     egui::Grid::new("capture-shortcut-reference").num_columns(2).spacing([32.0, 6.0]).show(ui, |ui| {
-                        for (action, key) in [("Capture Area", "Command + Option + 4"), ("Capture Window", "Command + Option + 5"), ("Capture Screen", "Command + Option + 3"), ("Open Image", "Command + O"), ("Save document or PNG", "Command + S"), ("Copy Image", "Command + Shift + C")] {
+                        for (action, key) in [("Capture Area", "Command + Option + 4"), ("Capture Window", "Command + Option + 5"), ("Capture Screen", "Command + Option + 3"), ("Open image or document", "Command + O"), ("Save document or PNG", "Command + S"), ("Copy Image", "Command + Shift + C")] {
                             ui.label(action); ui.label(key); ui.end_row();
                         }
                     });
                     ui.add_space(14.0); ui.separator(); ui.add_space(6.0);
                     ui.strong("During a capture session");
-                    ui.label(RichText::new("These work from other apps after you start a collection in Sessions.").small().color(MUTED));
+                    ui.label(RichText::new("These work from other apps after you start a collection in Sessions.").small().color(palette(ui.ctx()).secondary));
                     if self.session.active() { ui.label("Stop the session before changing these shortcuts."); }
                     let draft = self.shortcut_draft.get_or_insert_with(|| self.shortcuts_settings.clone());
                     ui.add_enabled_ui(!self.session.active(), |ui| {
@@ -2935,7 +1820,7 @@ impl Framecraft {
                         shortcut_editor(ui, "Pause or resume", &mut draft.pause_resume, 24);
                         shortcut_editor(ui, "Stop collection", &mut draft.stop, 24);
                     });
-                    if let Some(error) = &self.settings_error { ui.colored_label(Color32::from_rgb(177, 39, 35), error); }
+                    if let Some(error) = &self.settings_error { ui.colored_label(ui.visuals().error_fg_color, error); }
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if ui.add_enabled(!self.session.active(), egui::Button::new("Save Shortcuts")).clicked() {
@@ -3025,7 +1910,11 @@ pub(super) fn shortcut_editor(
         if display != before {
             *value = display.clone();
         }
-        ui.label(RichText::new(display).small().color(MUTED));
+        ui.label(
+            RichText::new(display)
+                .small()
+                .color(palette(ui.ctx()).secondary),
+        );
     });
 }
 
@@ -3117,36 +2006,50 @@ impl eframe::App for Framecraft {
                 self.open_path(ctx, path);
             }
         }
+        self.workspace(ctx);
+        self.dialogs(ctx, frame);
+        self.setup_window(ctx);
+    }
+}
+
+impl Framecraft {
+    fn workspace(&mut self, ctx: &egui::Context) {
         self.header(ctx);
-        egui::TopBottomPanel::bottom("status")
-            .frame(egui::Frame::new().fill(SURFACE).inner_margin(10.0))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if self.job.is_some() {
-                        ui.spinner();
-                    }
-                    if self.offer_shortcut_try
-                        && self.editor_mutation_allowed()
-                        && ui.button("Try your shortcut").clicked()
-                    {
-                        self.rehearse_shortcut();
-                    }
-                    ui.label(RichText::new(&self.status).small().color(if self.error {
-                        Color32::from_rgb(177, 39, 35)
-                    } else {
-                        MUTED
-                    }));
-                    if let Some(doc) = &self.doc {
-                        if let Ok((w, h)) = editor::dimensions(doc) {
-                            ui.label(
-                                RichText::new(format!("  /  {w} x {h} px"))
-                                    .small()
-                                    .color(ACCENT),
-                            );
+        if self.page == self.status_page || self.job.is_some() || self.error {
+            egui::TopBottomPanel::bottom("status")
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette(ctx).window)
+                        .inner_margin(egui::Margin::symmetric(14, 8)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if self.job.is_some() {
+                            ui.spinner();
                         }
-                    }
+                        if self.offer_shortcut_try
+                            && self.editor_mutation_allowed()
+                            && ui.button("Try your shortcut").clicked()
+                        {
+                            self.rehearse_shortcut();
+                        }
+                        ui.label(RichText::new(&self.status).small().color(if self.error {
+                            ui.visuals().error_fg_color
+                        } else {
+                            palette(ctx).secondary
+                        }));
+                        if let Some(doc) = self.doc.as_ref().filter(|_| self.page == Page::Editor) {
+                            if let Ok((w, h)) = editor::dimensions(doc) {
+                                ui.label(
+                                    RichText::new(format!("  /  {w} x {h} px"))
+                                        .small()
+                                        .color(palette(ctx).action),
+                                );
+                            }
+                        }
+                    });
                 });
-            });
+        }
         if self.page == Page::Session {
             let interactions = self.editor_mutation_allowed();
             if let Some(action) = self.session.show(ctx, interactions) {
@@ -3155,11 +2058,14 @@ impl eframe::App for Framecraft {
         } else {
             if self.doc.is_some() {
                 self.toolrail(ctx);
-                self.sidebar(ctx);
+                if self.inspector {
+                    self.sidebar(ctx);
+                }
             }
             self.canvas(ctx);
         }
-        self.dialogs(ctx, frame);
+    }
+    fn setup_window(&mut self, ctx: &egui::Context) {
         if let Some(mut draft) = self.setup.take() {
             match draft.show(ctx, &self.shortcuts_settings) {
                 SetupAction::Cancel => {}
@@ -3195,7 +2101,12 @@ fn texture(ctx: &egui::Context, name: &str, pixels: &image::RgbaImage) -> egui::
     ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
 }
 fn section(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(10.0).strong().color(MUTED));
+    ui.label(
+        RichText::new(text)
+            .size(13.0)
+            .strong()
+            .color(palette(ui.ctx()).secondary),
+    );
     ui.add_space(6.0);
 }
 fn pixel_rect(a: Point, b: Point) -> Rect {
@@ -3277,6 +2188,87 @@ mod tests {
         (ctx, app)
     }
     #[test]
+    fn editor_layout_preserves_canvas_and_commands_across_appearances() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Framecraft::with_context(&ctx, true);
+            ctx.set_theme(theme);
+            app.name = "Long name that would otherwise displace actions ".repeat(8);
+            let source = app.source_texture.as_ref().unwrap().id();
+            for size in [
+                Vec2::new(900., 620.),
+                Vec2::new(1080., 760.),
+                Vec2::new(1440., 900.),
+            ] {
+                for inspector in [false, true] {
+                    app.inspector = inspector;
+                    let output = ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
+                            ..Default::default()
+                        },
+                        |ctx| app.workspace(ctx),
+                    );
+                    let tree = output.platform_output.accesskit_update.unwrap();
+                    let mut end = 0.;
+                    for name in [
+                        "Close",
+                        "Edit",
+                        "Preview",
+                        "Inspector",
+                        "Save Document…",
+                        "Export PNG…",
+                        "Copy",
+                        "More",
+                    ] {
+                        let rect = tree
+                            .nodes
+                            .iter()
+                            .find(|(_, n)| n.label() == Some(name))
+                            .unwrap_or_else(|| panic!("missing {name}"))
+                            .1
+                            .bounds()
+                            .unwrap();
+                        assert!(
+                            rect.x0 >= end && rect.x1 <= size.x as f64 && rect.y1 <= 58.,
+                            "{name} {rect:?} after {end} at {size:?}"
+                        );
+                        end = rect.x1;
+                    }
+                    let rect = output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Mesh(m) if m.texture_id == source => {
+                                Some(m.calc_bounds().intersect(s.clip_rect))
+                            }
+                            _ => None,
+                        })
+                        .expect("visible sample");
+                    let share = rect.area() / (size.x * size.y);
+                    if size.x == 1080. {
+                        assert!(
+                            share >= if inspector { 0.35 } else { 0.55 },
+                            "{share} {rect:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replacement_resets_tools_and_close_does_not_queue_empty_renders() {
+        let (ctx, mut app) = edited_fixture(Tool::Arrow);
+        app.inspector = true;
+        app.load(ctx.clone(), image::RgbaImage::new(16, 16), "New".into());
+        assert!(app.tool == Tool::Select && !app.inspector);
+        assert!(app.history.undo.is_empty());
+        app.close_screenshot();
+        assert!(app.doc.is_none() && app.dirty.is_none());
+    }
+    #[test]
     fn dirty_session_header_actions_fit_minimum_window() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -3307,12 +2299,13 @@ mod tests {
         );
         let update = output.platform_output.accesskit_update.unwrap();
         for name in [
-            "Open Image…",
-            "Close screenshot",
-            "Copy image",
-            "Save PNG…",
+            "Close",
+            "Copy",
+            "Export PNG…",
             "Save Edited Copy",
-            "More Actions",
+            "More",
+            "Inspector",
+            "Preview",
         ] {
             let node = update
                 .nodes
@@ -3362,7 +2355,7 @@ mod tests {
         assert_eq!(app.doc.as_ref().unwrap().source, pixels);
         assert!(app.fresh_capture);
         assert!(app.error);
-        assert!(app.status.contains("Save PNG"));
+        assert!(app.status.contains("Export PNG"));
         app.request(&ctx, Pending::CloseScreenshot);
         assert!(app.pending.is_some());
         assert!(app.doc.is_some());

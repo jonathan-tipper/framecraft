@@ -1,3 +1,17 @@
+# Editor development build, 12 December 2026
+
+These results apply to the source build on Apple silicon. The downloadable beta 6 results follow separately.
+
+| Check | Observed result |
+| --- | --- |
+| Locked workspace, all targets | 229 passed, 5 opt-in tests skipped. |
+| Locked workspace, default features disabled | 149 passed, 4 opt-in tests skipped. The suites overlap. |
+| Native checks run separately | The private pasteboard test passed with a separate AppKit receiver outside the sandbox. Both synthetic Apple Vision checks passed. The two longer performance tests were skipped. |
+| Layout | Native 2× [fixtures](images/README.md) showed a 920 × 575 pt image at Fit and 704 × 440 pt with the inspector open. These are 64.4% and 37.7% of the 1080 × 760 pt content area. Automated checks cover command bounds, selection after reordering and the five repeat settings modes. |
+| Local bundle | Formatting, strict Clippy in both configurations and strict signature verification passed. The arm64 executable exported a 1248 × 828 RGBA sample. The signature is ad hoc. |
+
+The installed app was left in place. Live capture into another app, VoiceOver, 1× rendering, macOS 13, increased contrast and a permission upgrade remain manual checks for this revision. File locks are advisory. An independent writer that ignores the lock can still change the target between the final check and replacement.
+
 # Capture-to-paste prerelease 0.3.0-beta.6
 
 22 November 2026. Checks ran on a MacBookPro18,2 with Apple M1 Max, macOS 26.6.2 (25G83) and Rust 1.95.0. Runtime commit `5f1448a` includes #30, #31 and #34 through integration commit `393686c`. The bundle identifies itself as `dev.framecraft.app`, build `3.0.6`, architecture `arm64`, macOS 13 minimum. The deployment target by itself does not verify macOS 13 runtime compatibility.

@@ -6,7 +6,13 @@ Framecraft is a Rust desktop application with an egui/eframe GPU-rendered interf
 
 | Module | Responsibility |
 | --- | --- |
-| `app.rs` | Pages, document revision, selection/editing, unsaved-change decisions, background rendering/OCR, output review |
+| app.rs | Window, command eligibility, background jobs, monotonic render generation and output review |
+| app/history.rs | Editor origin, saved values, undo and redo, gesture transactions |
+| app/commands.rs, app/canvas.rs, app/inspector.rs | Capture, document commands, image interactions and contextual properties |
+| app/region_picker.rs | Temporary display texture and selection bounds for a session |
+| appearance.rs, ui_icons.rs | Interface colours, typography and accessible labelled tools |
+| file_revision.rs | Local change detection and advisory file locks for replacement and sync retries |
+| session_ui/review.rs | Review focus, variant controls, preview and pack inclusion |
 | `session_ui.rs` | Session setup, reopen/import preview, review rows, variant choice and session commands |
 | `session_runner.rs` | Capture scheduling, generations, pause/resume/stop, limits and bounded heading-naming queue |
 | `session.rs` | Atomic PNG storage, safe filenames, per-capture synchronisation and change detection |
@@ -82,7 +88,7 @@ The icon and DMG/install scripts are distribution assets, independent of image s
 
 `setup_ui.rs` owns the uncommitted four-step draft. `quick_capture.rs` validates shortcuts, preserves earlier output choices and writes preferences atomically. The everyday shortcut registration is independent of session bindings. The Mac adapter keeps the old working binding during a replacement until the new key and preferences are committed.
 
-`app/handoff.rs` resolves the four one-off output modes. The worker checks cancellation before publishing a host-only PNG to the Mac pasteboard or a no-clobber file. The app holds at most one direct result, including pixels needed to retry a failed output. Opening that result uses the usual dirty-document guard. The two editor-opening modes retain their original behaviour.
+`app/handoff.rs` resolves the five one-off output modes. The worker checks cancellation before publishing a host-only PNG to the Mac pasteboard or a no-clobber file. The app holds at most one direct result, including pixels needed to retry a failed output. Opening that result uses the usual dirty-document guard. The two editor-opening modes retain their original behaviour.
 
 `native_handoff.rs` owns the Mac pasteboard, editor-window capture guard and optional non-activating preview panel. A capture temporarily hides editor pixels and mouse interception without moving the window to the front. Completion of a direct grab leaves keyboard focus in the source app. Explicitly opening the editor requests focus.
 

@@ -35,7 +35,15 @@ pub fn button(ui: &mut egui::Ui, label: &str, icon: Icon, selected: bool) -> egu
 }
 
 pub fn full_width(ui: &mut egui::Ui, label: &str, icon: Icon, selected: bool) -> egui::Response {
-    sized_button(ui, label, icon, selected, Some(ui.available_width()))
+    command(
+        ui,
+        label,
+        icon,
+        selected,
+        Some(ui.available_width()),
+        true,
+        false,
+    )
 }
 
 pub fn sized_button(
@@ -45,13 +53,29 @@ pub fn sized_button(
     selected: bool,
     width: Option<f32>,
 ) -> egui::Response {
+    command(ui, label, icon, selected, width, false, false)
+}
+
+pub fn primary(ui: &mut egui::Ui, label: &str, icon: Icon, width: Option<f32>) -> egui::Response {
+    command(ui, label, icon, false, width, false, true)
+}
+
+fn command(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Icon,
+    selected: bool,
+    width: Option<f32>,
+    quiet: bool,
+    primary: bool,
+) -> egui::Response {
     let font = TextStyle::Button.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let size = vec2(
-        width.unwrap_or(galley.size().x + 46.0),
-        36.0_f32.max(galley.size().y + 12.0),
+        width.unwrap_or(galley.size().x + 42.0),
+        34.0_f32.max(galley.size().y + 12.0),
     );
     let (rect, response) = ui.allocate_at_least(size, Sense::click());
     response.widget_info(|| {
@@ -77,14 +101,42 @@ pub fn sized_button(
     });
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact_selectable(&response, selected);
-        let stroke = if response.has_focus() {
-            ui.visuals().selection.stroke
+        let p = crate::appearance::palette(ui.ctx());
+        let idle = quiet && !response.hovered() && !response.has_focus() && !selected;
+        let fill = if primary {
+            p.action
+        } else if idle {
+            Color32::TRANSPARENT
+        } else if selected {
+            p.selection
+        } else {
+            visuals.weak_bg_fill
+        };
+        let stroke = if idle || selected || primary {
+            Stroke::NONE
         } else {
             visuals.bg_stroke
         };
         ui.painter()
-            .rect(rect, 8.0, visuals.weak_bg_fill, stroke, StrokeKind::Inside);
-        let colour = visuals.text_color();
+            .rect(rect, 7., fill, stroke, StrokeKind::Inside);
+        if selected {
+            ui.painter().rect_filled(
+                Rect::from_center_size(pos2(rect.left() + 2., rect.center().y), vec2(3., 16.)),
+                2.,
+                p.action,
+            );
+        }
+        if response.has_focus() || (primary && response.hovered()) {
+            ui.painter()
+                .rect_stroke(rect.expand(2.), 9., (1.5, p.action), StrokeKind::Outside);
+        }
+        let colour = if primary {
+            p.on_action
+        } else if selected {
+            p.action
+        } else {
+            p.ink
+        };
         paint(
             ui.painter(),
             Rect::from_min_size(

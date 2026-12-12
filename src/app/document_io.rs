@@ -2,19 +2,6 @@ use super::*;
 use framecraft::editable_document::{self, PublishedDocument, SaveMode};
 
 impl Framecraft {
-    pub(super) fn choose_document(&mut self, ctx: &egui::Context) {
-        if !self.editor_mutation_allowed() {
-            return;
-        }
-        if let Some(path) = rfd::FileDialog::new()
-            .set_directory(&self.quick_settings.destination)
-            .add_filter("Framecraft documents", &[editable_document::EXTENSION])
-            .pick_file()
-        {
-            self.request(ctx, Pending::OpenDocument(path));
-        }
-    }
-
     pub(super) fn open_document_now(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.session.pause();
         self.start_job(ctx, "Opening editable document…", move || {

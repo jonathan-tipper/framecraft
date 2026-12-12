@@ -115,6 +115,11 @@ impl QuickCaptureSettings {
         }
         Ok(parts)
     }
+    pub fn shortcut_symbols(&self) -> String {
+        self.shortcut_parts()
+            .map(|p| p.symbols())
+            .unwrap_or_default()
+    }
     pub fn shortcut_label(&self) -> String {
         self.shortcut_parts().map_or_else(
             |_| "Choose a shortcut".into(),

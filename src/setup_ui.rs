@@ -27,16 +27,20 @@ pub enum SetupAction {
 
 impl SetupDraft {
     pub fn new(settings: QuickCaptureSettings) -> Self {
+        let step = if settings.setup_complete { 3 } else { 0 };
         Self {
             settings,
             error: None,
-            step: 0,
+            step,
             access: capture::permission_status(),
             recording: false,
             registered_stroke: None,
         }
     }
 
+    pub fn show_files(&mut self) {
+        self.step = 2;
+    }
     pub fn review_shortcut(settings: QuickCaptureSettings, warning: String) -> Self {
         let mut draft = Self::new(settings);
         draft.step = 1;
@@ -140,26 +144,37 @@ impl SetupDraft {
 
     pub fn show(&mut self, ctx: &egui::Context, session: &ShortcutSettings) -> SetupAction {
         let mut action = SetupAction::None;
-        egui::Window::new("Make capture yours")
+        let repeat = self.settings.setup_complete;
+        egui::Window::new(if repeat {"Capture settings"}else{"Set up capture"})
             .id(egui::Id::new("capture-setup"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false).resizable(false).default_width(560.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (i, label) in ["Access", "Shortcut", "Files", "Finish"].iter().enumerate() {
-                        let text = format!("{}  {label}", i + 1);
-                        ui.label(if i == self.step { RichText::new(text).strong().color(egui::Color32::from_rgb(39,90,223)) } else { RichText::new(text).weak() });
-                        if i < 3 { ui.label("/"); }
+                    if repeat {
+                        for (i,label) in [(3,"After capture"),(2,"Files & naming"),(1,"Shortcut"),(0,"Permissions")] {
+                            if ui.selectable_value(&mut self.step,i,label).changed(){self.recording=false;}
+                        }
+                    }else{
+                        for (i,label) in ["Access","Shortcut","Files","Finish"].iter().enumerate() {
+                            let text = format!("{}  {label}", i + 1);
+                            ui.label(if i == self.step { RichText::new(text).strong().color(ui.visuals().hyperlink_color) } else { RichText::new(text).weak() });
+                            if i < 3 { ui.label("/"); }
+                        }
                     }
                 });
                 ui.add_space(16.0);
                 egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
                     match self.step {
                         0 => {
-                            ui.heading("A shortcut. A selection. Your screenshot.");
-                            ui.label("Set up your everyday capture once. You can change these choices from Capture setup at any time.");
-                            ui.add_space(14.0);
-                            ui.strong("Allow screen capture");
+                            ui.heading("Allow screen capture");
+                            if let Ok(path)=std::env::current_exe(){
+                                ui.label(format!("Running Framecraft {}",env!("CARGO_PKG_VERSION")));
+                                ui.label(path.display().to_string());
+                            }
+                            if self.access==capture::PermissionStatus::NotGranted {
+                                ui.label("After an update, check access for the running copy first. If macOS still lists an older copy, remove that entry and grant access to this one.");
+                            }
                             ui.label(match self.access {
                                 capture::PermissionStatus::Granted => "Screen access is granted to this running copy.",
                                 capture::PermissionStatus::NotGranted => "macOS needs your permission before Framecraft can capture the screen.",
@@ -174,7 +189,7 @@ impl SetupDraft {
                         }
                         1 => self.shortcut_step(ui, session),
                         2 => {
-                            ui.heading("Give screenshots a home");
+                            ui.heading("Files and naming");
                             ui.label("Save location");
                             ui.label(self.settings.destination.display().to_string());
                             if ui_icons::button(ui, "Choose folder…", Icon::Folder, false).clicked() {
@@ -195,8 +210,7 @@ impl SetupDraft {
                         _ => {
                             ui.heading("What happens after capture?");
                             ui.radio_value(&mut self.settings.after_capture, AfterCapture::Edit, "Open the editor");
-                            ui.label("Review, annotate, then choose Save PNG or Copy image. Nothing is saved automatically.");
-                            ui.add_space(8.0);
+                            if self.settings.after_capture==AfterCapture::Edit {ui.label("Review and annotate before copying or exporting. Nothing is saved automatically.");}
                             ui.radio_value(&mut self.settings.after_capture, AfterCapture::Save, "Save automatically, then open for optional editing");
                             ui.radio_value(&mut self.settings.after_capture, AfterCapture::CopyAndReturn, "Copy and return");
                             if self.settings.after_capture == AfterCapture::CopyAndReturn {
@@ -215,6 +229,7 @@ impl SetupDraft {
                                 ui.checkbox(&mut self.settings.show_thumbnail, "Show a thumbnail after capture");
                                 ui.label("Edit Last Capture is also available from the Framecraft menu bar icon.");
                             }
+                            if !repeat {
                             ui.add_space(14.0);
                             ui.separator();
                             ui.strong("Your setup");
@@ -230,11 +245,12 @@ impl SetupDraft {
                             ui.label(format!("Folder: {}", self.settings.destination.display()));
                             ui.label(format!("Names start with: {}", self.settings.filename_prefix));
                             ui.label("Finish checks your choices and saves them on this Mac.");
+                            }
                         }
                     }
                     if let Some(error) = &self.error {
                         ui.add_space(12.0);
-                        ui.colored_label(egui::Color32::from_rgb(177,39,35), error);
+                        ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                 });
                 ui.add_space(16.0);
@@ -242,15 +258,15 @@ impl SetupDraft {
                 ui.horizontal(|ui| {
                     if ui.button(if self.settings.setup_complete { "Cancel" } else { "Not now" }).clicked() { action = SetupAction::Cancel; }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.step == 3 {
-                            if ui_icons::button(ui, "Finish setup", Icon::Save, false).clicked() { action = SetupAction::Finish; }
+                        if repeat || self.step == 3 {
+                            if ui.add_enabled_ui(!self.recording,|ui|crate::appearance::primary(ui,if repeat {"Save changes"}else{"Finish setup"})).inner.clicked() { action = SetupAction::Finish; }
                         } else if ui.add_enabled(!self.recording, egui::Button::new("Continue")).clicked() {
                             self.error = if self.step == 1 && self.settings.shortcut_enabled {
                                 self.settings.validate_shortcut(session).err()
                             } else { None };
                             if self.error.is_none() { self.step += 1; }
                         }
-                        if self.step > 0 && ui.button("Back").clicked() { self.step -= 1; self.recording = false; self.error = None; }
+                        if !repeat && self.step > 0 && ui.button("Back").clicked() { self.step -= 1; self.recording = false; self.error = None; }
                     });
                 });
             });
@@ -486,5 +502,55 @@ mod tests {
             ));
         });
         assert!(!draft.settings.setup_complete);
+    }
+}
+
+#[test]
+fn repeat_settings_start_at_output_and_preserve_all_five_modes() {
+    for mode in [
+        AfterCapture::Edit,
+        AfterCapture::Save,
+        AfterCapture::CopyAndReturn,
+        AfterCapture::SaveAndReturn,
+        AfterCapture::CopyAndSaveEditable,
+    ] {
+        let settings = QuickCaptureSettings {
+            setup_complete: true,
+            after_capture: mode,
+            ..Default::default()
+        };
+        let mut draft = SetupDraft::new(settings);
+        assert_eq!(draft.step, 3);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 620.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                draft.show(ctx, &ShortcutSettings::default());
+            },
+        );
+        let tree = output.platform_output.accesskit_update.unwrap();
+        for name in [
+            "After capture",
+            "Files & naming",
+            "Shortcut",
+            "Permissions",
+            "Save changes",
+            "Cancel",
+        ] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(name)),
+                "missing {name}"
+            );
+        }
+        assert_eq!(draft.settings.after_capture, mode);
     }
 }

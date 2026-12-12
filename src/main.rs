@@ -1,6 +1,8 @@
 #[cfg(feature = "ui")]
 mod app;
 #[cfg(feature = "ui")]
+mod appearance;
+#[cfg(feature = "ui")]
 mod session_ui;
 #[cfg(feature = "ui")]
 mod setup_ui;

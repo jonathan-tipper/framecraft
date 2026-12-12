@@ -1,5 +1,15 @@
 # README screenshots
 
+## Development build
+
+The five PNGs from 12 December 2026 show the egui window content rendered by the Mac build at 1080 × 760 points and 2× scale. The fixtures use a synthetic screenshot, a sample destination and simulated session rows. The rendering harness skipped global shortcut registration and screen capture.
+
+- [Capture](capture.png) and [Settings](settings.png) show the combined clipboard and editable output.
+- [Light editor](editor-light.png) shows the sample at Fit. The [dark editor](editor-dark.png) shows the same sample with an arrow and the inspector open.
+- [Session review](review.png) shows one original selected for the pack. The other frames are previews.
+
+## Public beta 6
+
 These are native screenshots of the installed Framecraft beta 6 app (`dev.framecraft.app`, build `3.0.6`) on macOS. They were captured for the product README on 24 November 2026. Both use generated sample content, without capturing private screen content or changing Screen Recording permission.
 
 - `screenshot-editor.jpg`: **Try the editor with a sample image**, with an arrow and the text label “Explain what changed” added in the app.

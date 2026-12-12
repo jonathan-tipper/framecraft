@@ -8,9 +8,15 @@ This is development work after beta 2. Results belong in [TEST-NOTES](../TEST-NO
 
 ## Product flow
 
-Capture or open → choose a tool → draw/adjust → copy or save → Close screenshot → capture-ready or the originating session. Users can recover a mistake without quitting Framecraft. Sessions remain a separate route and retain their existing collection state authority.
+Capture or open → choose a tool → draw/adjust → copy or save → Close → capture-ready or the originating session. Users can recover a mistake without quitting Framecraft. Sessions remain a separate route and retain their existing collection state authority.
 
-The shell uses warm neutral surfaces, charcoal text, a cobalt accent, a labelled 132-point tool rail, a central image and a right-hand contextual inspector. Existing annotation tools remain available. Icons use original vector primitives alongside words; they do not introduce dependencies, hidden command routes or new shortcuts. Supporting native menus remain available.
+## Interface standards for the development build
+
+Use the shared appearance palette for window, panel, canvas, selection, primary action, text and feedback. Follow the system appearance. Keep annotation colours and the document renderer independent of window colours. Use 13 pt body and control text, 12 pt secondary text, 15 pt group headings and 22–24 pt view titles. Accompany tool icons with labels and keep keyboard focus visible.
+
+The single command row keeps Close, Edit, Preview, Inspector, the relevant save action, Export PNG, Copy and More in view. Truncate long filenames before hiding a command. The labelled tool rail is 132 pt wide. The 216 pt inspector opens for tools and selections, after release for a held move. Users can toggle it explicitly. At 1080 × 760 pt, the 1120 × 700 sample should occupy at least 55% of the content area at Fit and 35% while inspecting. The layout test measures the clipped image mesh and checks command bounds in both appearances at 900, 1080 and 1440 pt widths.
+
+Session review keeps the focused frame, chosen version and inclusion in the pack separate. A relink invalidates sharing approval. A missing edit never authorises an original. Read the [rendering notes](../images/README.md) for the source of the examples.
 
 ## Lifecycle and cancellation
 
