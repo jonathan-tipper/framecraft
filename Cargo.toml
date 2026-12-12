@@ -14,7 +14,7 @@ ui = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:global-hotkey", "dep:tray-ico
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 ab_glyph = "0.2"
 epaint_default_fonts = "=0.31.1"
 eframe = { version = "=0.31.1", optional = true, default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland", "accesskit"] }
