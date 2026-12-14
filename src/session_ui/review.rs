@@ -120,10 +120,18 @@ impl SessionView {
                     ui.push_id(("frame-detail", row.capture.sequence), |ui| {
                         ui.vertical(|ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.add_enabled(
-                                    row.shareable(),
+                                let include = ui.add_enabled(
+                                    row.can_toggle_pack(selected),
                                     egui::Checkbox::new(&mut row.selected, "Include in pack"),
                                 );
+                                if !row.shareable() {
+                                    include.on_disabled_hover_text("Choose a saved version first.");
+                                } else if !include.enabled() {
+                                    include.on_disabled_hover_text(format!(
+                                        "A pack holds up to {} frames. Remove a frame to add another.",
+                                        framecraft::output::MAX_PACK_FRAMES
+                                    ));
+                                }
                                 ui.label(RichText::new(&row.capture.title).strong());
                             });
                             let (area, _) = ui.allocate_exact_size(
@@ -174,6 +182,10 @@ impl SessionView {
 }
 
 impl CaptureRow {
+    fn can_toggle_pack(&self, selected: usize) -> bool {
+        self.shareable() && (self.selected || selected < framecraft::output::MAX_PACK_FRAMES)
+    }
+
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -309,6 +321,13 @@ fn review_focus_survives_reordering_and_actions_fit_at_minimum_size() {
         });
     }
     let first = view.captures[0].capture.sequence;
+    // At capacity, already selected rows must still be removable.
+    let limit = framecraft::output::MAX_PACK_FRAMES;
+    assert!(view.captures[0].can_toggle_pack(limit));
+    let other = &mut view.captures[1];
+    other.approved = Some(CaptureVariant::Original);
+    assert!(other.can_toggle_pack(limit - 1));
+    assert!(!other.can_toggle_pack(limit));
     for _ in 0..2 {
         let out = ctx.run(
             egui::RawInput {

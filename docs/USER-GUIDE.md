@@ -45,8 +45,8 @@ The capture-frame menu bar icon shows **Capture Area** with the everyday shortcu
 | `Cmd+Option+X` | Stop an active session |
 | `Cmd+Option+4`, `5`, `3` | One-off area, window, primary-screen capture while Framecraft is active |
 | `Cmd+,` | Open capture settings |
-| `Cmd+O` | Open a PNG/JPEG in the Editor |
-| `Cmd+S` | Save edited session copy, or export a standalone PNG |
+| `Cmd+O` | Open a PNG, JPEG or .framecraft document |
+| `Cmd+S` | Save an open editable document, save an edited session copy or export a standalone PNG |
 | `Cmd+Shift+C` | Copy current composed image in the Editor |
 | `Cmd+Z`, `Cmd+Shift+Z` | Undo, redo |
 

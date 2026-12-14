@@ -1,3 +1,9 @@
+# PR #45 review, 14 December 2026
+
+On the Apple silicon preview at `f763d8c`, macOS required fresh Screen Recording approval. An automated drag produced only a 2 × 2 selection. A subsequent manual capture in **Copy and return** mode showed the expected image between the two marker words in TextEdit. Framecraft reported a successful copy. This check did not measure latency or exercise automatic editable saving.
+
+Review tests reproduce two failure cases. After a replacement with unconfirmed folder sync, undoing to the previous version must still prompt before closing. Refreshing a missing edited image must clear its preview and pack selection without offering to replace the original. The review also checks that a full pack permits removing frames and blocks additions.
+
 # Editor development build, 12 December 2026
 
 These results apply to the source build on Apple silicon. The downloadable beta 6 results follow separately.

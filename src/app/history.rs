@@ -55,6 +55,17 @@ pub(super) struct History {
     saved: Option<Edits>,
 }
 impl Framecraft {
+    pub(super) fn has_unsaved_changes(&self) -> bool {
+        self.doc.is_some()
+            && (self.fresh_capture
+                || self.history.saved.is_none()
+                || self.saved_revision != self.revision)
+    }
+    pub(super) fn invalidate_saved_state(&mut self) {
+        // Publication replaced the previous version. Until sync succeeds,
+        // no history entry represents a confirmed save at this path.
+        self.history.saved = None;
+    }
     pub(super) fn mark_saved(&mut self) {
         self.saved_revision = self.revision;
         self.history.saved = self.doc.as_ref().map(Edits::read);

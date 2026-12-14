@@ -1087,11 +1087,7 @@ impl Framecraft {
         }
         let replaces_document = !matches!(action, Pending::Capture(_))
             || !self.quick_settings.capture_action().stays_in_source();
-        if replaces_document
-            && self.doc.is_some()
-            && (self.fresh_capture || self.revision != self.saved_revision)
-            && self.picker.is_none()
-        {
+        if replaces_document && self.has_unsaved_changes() {
             self.pending = Some(action);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

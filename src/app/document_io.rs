@@ -102,6 +102,7 @@ impl Framecraft {
         let display = path.display().to_string();
         self.origin = Origin::Editable { path, version };
         if let Some(err) = directory_sync_error {
+            self.invalidate_saved_state();
             self.continue_after_save = false;
             self.notify(
                 format!("Document written to {display}, but folder sync failed: {err}. Check the file and save again."),
@@ -208,6 +209,31 @@ mod tests {
             &editable_document::open(&path).unwrap().annotations[0],
             Annotation::Text { text, .. } if text == "Revised label"
         ));
+    }
+
+    #[test]
+    fn unconfirmed_replacement_cannot_reuse_the_previous_saved_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.framecraft");
+        let ctx = egui::Context::default();
+        let mut app = Framecraft::with_context(&ctx, false);
+        app.load(ctx.clone(), image::RgbaImage::new(80, 60), "First".into());
+        let saved =
+            editable_document::save(app.doc.as_ref().unwrap(), &path, SaveMode::New).unwrap();
+        let version = saved.version;
+        app.receive_document_save(&ctx, saved, app.revision);
+        app.tool = Tool::Arrow;
+        app.commit(Point { x: 1., y: 2. }, Point { x: 12., y: 16. });
+        let mut next =
+            editable_document::save(app.doc.as_ref().unwrap(), &path, SaveMode::Replace(version))
+                .unwrap();
+        next.directory_sync_error = Some("injected".into());
+        app.receive_document_save(&ctx, next, app.revision);
+        assert!(app.error);
+        app.undo(false);
+        app.request(&ctx, Pending::CloseScreenshot);
+        assert!(matches!(app.pending, Some(Pending::CloseScreenshot)));
+        assert_eq!(editable_document::open(&path).unwrap().annotations.len(), 1);
     }
 
     #[test]

@@ -51,9 +51,9 @@ pub fn install(ctx: &egui::Context) {
         let p = colours(v.dark_mode);
         v.panel_fill = p.panel;
         v.window_fill = p.window;
-        v.window_stroke = Stroke::new(1., p.line);
+        v.window_stroke = Stroke::new(1.0_f32, p.line);
         v.selection.bg_fill = p.selection;
-        v.selection.stroke = Stroke::new(1.5, p.action);
+        v.selection.stroke = Stroke::new(1.5_f32, p.action);
         v.hyperlink_color = p.action;
         v.error_fg_color = p.attention;
         v.warn_fg_color = p.attention;
@@ -71,12 +71,12 @@ pub fn install(ctx: &egui::Context) {
             widget.fg_stroke.color = p.ink;
             widget.weak_bg_fill = p.selection;
             widget.bg_fill = p.selection;
-            widget.bg_stroke = Stroke::new(1., p.action);
+            widget.bg_stroke = Stroke::new(1.0_f32, p.action);
             widget.expansion = 0.;
         }
         v.widgets.inactive.weak_bg_fill = p.window;
         v.widgets.inactive.bg_fill = p.window;
-        v.widgets.inactive.bg_stroke = Stroke::new(1., p.line);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.line);
         style.spacing.item_spacing = vec2(8., 6.);
         style.spacing.button_padding = vec2(10., 6.);
         style.spacing.interact_size.y = 30.;

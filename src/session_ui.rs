@@ -34,6 +34,8 @@ pub enum Action {
     Drag(CaptureHandle, CaptureVariant),
     ExportPack(Vec<ReviewFrame>),
 }
+const MAX_CACHED_THUMBNAILS: usize = 200;
+
 struct CaptureRow {
     handle: CaptureHandle,
     capture: SavedCapture,
@@ -367,7 +369,7 @@ impl SessionView {
                     }
                     // Limit the initial thumbnail cache to 200 frames (~50 MiB).
                     let variants = preview.variants(capture);
-                    let image = if index < 200
+                    let image = if index < MAX_CACHED_THUMBNAILS
                         && variants
                             .first()
                             .is_some_and(|v| v.state == ImageState::Available)
@@ -456,8 +458,34 @@ impl SessionView {
     }
     pub fn refresh_variants(&mut self) {
         for row in &mut self.captures {
-            if let Ok(variants) = row.handle.variant_choices() {
-                row.variants = variants;
+            let unavailable = match row.handle.variant_choices() {
+                Ok(variants) => {
+                    row.variants = variants;
+                    !row.variants.iter().any(|info| {
+                        info.variant == row.variant && info.state == ImageState::Available
+                    })
+                }
+                Err(_) => {
+                    row.variants.clear();
+                    true
+                }
+            };
+            if unavailable {
+                row.invalidate();
+                row.error = Some(match row.variant {
+                    CaptureVariant::Original => "The original screenshot is unavailable.".into(),
+                    CaptureVariant::Edited(i) => format!(
+                        "Edited copy {} is unavailable. Choose another version explicitly.",
+                        i + 1
+                    ),
+                });
+                if self
+                    .detail
+                    .as_ref()
+                    .is_some_and(|(seq, _, _)| *seq == row.capture.sequence)
+                {
+                    self.detail = None;
+                }
             }
         }
     }
@@ -628,8 +656,8 @@ impl SessionView {
             }
         }
         let cached = self.captures.iter().filter(|r| r.texture.is_some()).count();
-        if cached > 200 {
-            let mut remove = cached - 200;
+        if cached > MAX_CACHED_THUMBNAILS {
+            let mut remove = cached - MAX_CACHED_THUMBNAILS;
             for row in &mut self.captures {
                 if remove > 0
                     && row.texture.is_some()
@@ -1324,4 +1352,49 @@ fn recovery_never_inherits_an_edited_version_approval() {
     assert!(!row.shareable());
     row.texture = Some(thumbnail(&ctx, &pixels, "chosen"));
     assert!(row.shareable() && row.pack_frame().is_none());
+}
+
+#[test]
+fn refresh_revokes_missing_edit_and_does_not_offer_original_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SessionStore::create(dir.path(), "Review").unwrap();
+    let pixels = image::RgbaImage::new(12, 8);
+    let capture = store
+        .save(&pixels, None, framecraft::session::Trigger::Manual)
+        .unwrap();
+    let handle = store.handle(capture.clone());
+    let edit = store.folder().join("image-edited.png");
+    pixels.save(&edit).unwrap();
+    handle.register_edit(&edit).unwrap();
+    let ctx = egui::Context::default();
+    let mut view = SessionView::new();
+    let variant = CaptureVariant::Edited(0);
+    view.detail = Some((
+        capture.sequence,
+        variant.clone(),
+        thumbnail(&ctx, &pixels, "detail"),
+    ));
+    view.captures.push(CaptureRow {
+        variants: handle.variant_choices().unwrap(),
+        handle,
+        capture,
+        texture: Some(thumbnail(&ctx, &pixels, "edit")),
+        draft: String::new(),
+        selected: true,
+        approved: Some(variant.clone()),
+        variant,
+        caption: String::new(),
+        error: None,
+    });
+    view.refresh_variants();
+    assert!(view.captures[0].pack_frame().is_some());
+    std::fs::remove_file(&edit).unwrap();
+    view.refresh_variants();
+    let row = &view.captures[0];
+    assert!(row.pack_frame().is_none());
+    assert!(!row.selected && !row.can_relink());
+    assert!(row.error.is_some() && row.texture.is_none() && view.detail.is_none());
+    pixels.save(&edit).unwrap();
+    view.refresh_variants();
+    assert!(!view.captures[0].shareable());
 }

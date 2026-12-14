@@ -319,7 +319,7 @@ impl Framecraft {
                 ui.spacing_mut().item_spacing.y = 1.;
                 ui.add(egui::Label::new(RichText::new(&self.name).strong()).truncate())
                     .on_hover_text(&self.name);
-                let dirty = self.fresh_capture || self.saved_revision != self.revision;
+                let dirty = self.has_unsaved_changes();
                 let hint = if dirty {
                     "Unsaved edits"
                 } else if editing_session {
