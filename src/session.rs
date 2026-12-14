@@ -241,6 +241,12 @@ impl CaptureHandle {
 
 #[derive(Debug)]
 pub struct SessionStore {
+    pending_sync: Option<(
+        SavedCapture,
+        Result<crate::file_revision::FileRevision, String>,
+    )>,
+    #[cfg(test)]
+    fail_sync: bool,
     folder: PathBuf,
     sequence: u64,
     library: Arc<SessionLibrary>,
@@ -275,6 +281,9 @@ impl SessionStore {
                         library,
                         #[cfg(test)]
                         persistence_gate: None,
+                        pending_sync: None,
+                        #[cfg(test)]
+                        fail_sync: false,
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -311,14 +320,59 @@ impl SessionStore {
         }
     }
 
-    /// Atomically persist a PNG, then acknowledge its sequence number.
-    /// A failed save never advances the store or overwrites another capture.
+    pub(crate) fn pending_path(&self) -> Option<&Path> {
+        self.pending_sync
+            .as_ref()
+            .map(|(capture, _)| capture.path.as_path())
+    }
+    fn sync_capture_folder(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_sync {
+            return Err(io::Error::other("test sync error"));
+        }
+        sync_directory(&self.folder)
+    }
+    fn register(&self, capture: &SavedCapture) {
+        if let Err(error) = self.library.add_capture(capture) {
+            self.library.note_metadata_failure(error);
+        }
+    }
+    /// Resume an interrupted publication, never allocate another filename.
+    pub fn retry_pending_sync(&mut self) -> Result<Option<SavedCapture>, String> {
+        let Some((capture, version)) = &self.pending_sync else {
+            return Ok(None);
+        };
+        let _guard = version
+            .as_ref()
+            .map_err(Clone::clone)?
+            .guard(&capture.path)
+            .map_err(|_| {
+                format!(
+                    "Cannot verify {}. Stop and reopen the session for recovery.",
+                    capture.path.display()
+                )
+            })?;
+        self.sync_capture_folder().map_err(|err| {
+            format!(
+                "Folder sync still unconfirmed for {}: {err}",
+                capture.path.display()
+            )
+        })?;
+        let capture = capture.clone();
+        self.register(&capture);
+        self.pending_sync = None;
+        Ok(Some(capture))
+    }
+    /// Reserve a sequence once a filename exists. Only acknowledge after sync.
     pub fn save(
         &mut self,
         pixels: &RgbaImage,
         title: Option<&str>,
         trigger: Trigger,
     ) -> Result<SavedCapture, String> {
+        if self.pending_sync.is_some() {
+            return Err("Retry the pending folder sync before capturing again.".into());
+        }
         check_image(pixels)?;
         let title = title
             .map(display_title)
@@ -355,23 +409,21 @@ impl SessionStore {
                 .folder
                 .join(format!("{timestamp}-{sequence:04}-{}.png", slug(&title)));
             match temporary.persist_noclobber(&path) {
-                Ok(_file) => {
-                    if let Err(error) = sync_directory(&self.folder) {
-                        let _ = fs::remove_file(&path);
-                        return Err(format!(
-                            "Could not sync the saved capture directory: {error}"
-                        ));
-                    }
+                Ok(file) => {
                     self.sequence = sequence;
                     let capture = SavedCapture {
                         path,
                         title,
                         sequence,
                     };
-                    // The durable PNG is never discarded because metadata failed.
-                    if let Err(error) = self.library.add_capture(&capture) {
-                        self.library.note_metadata_failure(error);
+                    if let Err(err) = self.sync_capture_folder() {
+                        let message=format!("PNG written to {}. Folder sync unconfirmed: {err}. Resume to retry or reopen the session to recover.",capture.path.display());
+                        let version = crate::file_revision::FileRevision::read(&file)
+                            .map_err(|e| format!("Could not verify published PNG: {e}"));
+                        self.pending_sync = Some((capture, version));
+                        return Err(message);
                     }
+                    self.register(&capture);
                     return Ok(capture);
                 }
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
@@ -794,6 +846,34 @@ mod tests {
                 .filter_map(Result::ok)
                 .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
                 .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn directory_failure_preserves_one_file_until_retry() {
+        let base = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::create(base.path(), "Sync").unwrap();
+        store.fail_sync = true;
+        assert!(store
+            .save(&frame(12), None, Trigger::Manual)
+            .unwrap_err()
+            .contains("unconfirmed"));
+        let path = store.pending_path().unwrap().to_owned();
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), frame(12));
+        assert!(store.retry_pending_sync().is_err());
+        assert!(store.save(&frame(22), None, Trigger::Manual).is_err());
+        store.fail_sync = false;
+        let recovered = store.retry_pending_sync().unwrap().unwrap();
+        assert_eq!(recovered.path, path);
+        assert_eq!(recovered.sequence, 1);
+        assert!(store.retry_pending_sync().unwrap().is_none());
+        assert_eq!(store.library().manifest().unwrap().captures.len(), 1);
+        assert_eq!(
+            store
+                .save(&frame(13), None, Trigger::Manual)
+                .unwrap()
+                .sequence,
             2
         );
     }

@@ -115,6 +115,11 @@ impl QuickCaptureSettings {
         }
         Ok(parts)
     }
+    pub fn shortcut_symbols(&self) -> String {
+        self.shortcut_parts()
+            .map(|p| p.symbols())
+            .unwrap_or_default()
+    }
     pub fn shortcut_label(&self) -> String {
         self.shortcut_parts().map_or_else(
             |_| "Choose a shortcut".into(),
@@ -308,9 +313,19 @@ pub fn save_editable_capture(
     settings: &QuickCaptureSettings,
 ) -> Result<PublishedDocument, String> {
     let stamp = current_stamp()?;
-    let path = publish_capture_at(image, settings, &stamp, CaptureFile::Editable, &|| false)?
-        .ok_or("Capture was cancelled.")?;
-    Ok(PublishedDocument::confirm(path))
+    let mut version = None;
+    let path = publish_capture_at(
+        image,
+        settings,
+        &stamp,
+        CaptureFile::Editable(&mut version),
+        &|| false,
+    )?
+    .ok_or("Capture was cancelled.")?;
+    Ok(PublishedDocument::confirm(
+        path,
+        version.ok_or("Missing staged file version")?,
+    ))
 }
 
 fn current_stamp() -> Result<String, String> {
@@ -347,16 +362,16 @@ fn save_capture_at_cancellable(
     Ok(path)
 }
 
-enum CaptureFile {
+enum CaptureFile<'a> {
     Png,
-    Editable,
+    Editable(&'a mut Option<editable_document::FileRevision>),
 }
 
 fn publish_capture_at(
     image: &RgbaImage,
     settings: &QuickCaptureSettings,
     stamp: &str,
-    file: CaptureFile,
+    file: CaptureFile<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<PathBuf>, String> {
     settings.validate_output()?;
@@ -393,8 +408,12 @@ fn publish_capture_at(
                 .map_err(|e| e.to_string())?;
             "png"
         }
-        CaptureFile::Editable => {
+        CaptureFile::Editable(version) => {
             editable_document::write_capture(stage.as_file_mut(), image)?;
+            *version = Some(
+                editable_document::FileRevision::read(stage.as_file())
+                    .map_err(|e| e.to_string())?,
+            );
             editable_document::EXTENSION
         }
     };
@@ -524,12 +543,15 @@ mod tests {
             (2, "Screenshot-20261211-101112-0002.framecraft"),
         ] {
             let pixels = RgbaImage::from_pixel(2, 2, image::Rgba([number, 20, 30, 128]));
-            let path =
-                publish_capture_at(&pixels, &preferences, stamp, CaptureFile::Editable, &|| {
-                    false
-                })
-                .unwrap()
-                .unwrap();
+            let path = publish_capture_at(
+                &pixels,
+                &preferences,
+                stamp,
+                CaptureFile::Editable(&mut None),
+                &|| false,
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(path, root.path().join("2026-12-11").join(filename));
             let reopened = editable_document::open(&path).unwrap();
             assert_eq!(reopened.source, pixels);

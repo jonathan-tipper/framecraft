@@ -2,58 +2,58 @@ use super::*;
 use framecraft::editable_document::{self, PublishedDocument, SaveMode};
 
 impl Framecraft {
-    pub(super) fn choose_document(&mut self, ctx: &egui::Context) {
-        if !self.editor_mutation_allowed() {
-            return;
-        }
-        if let Some(path) = rfd::FileDialog::new()
-            .set_directory(&self.quick_settings.destination)
-            .add_filter("Framecraft documents", &[editable_document::EXTENSION])
-            .pick_file()
-        {
-            self.request(ctx, Pending::OpenDocument(path));
-        }
-    }
-
     pub(super) fn open_document_now(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.session.pause();
         self.start_job(ctx, "Opening editable document…", move || {
-            editable_document::open(&path).map(|doc| Outcome::DocumentOpened(doc, path))
+            editable_document::open_versioned(&path)
+                .map(|(doc, v)| Outcome::DocumentOpened(doc, path, v))
         });
     }
 
-    pub(super) fn receive_document(&mut self, ctx: &egui::Context, doc: Document, path: PathBuf) {
+    pub(super) fn receive_document(
+        &mut self,
+        ctx: &egui::Context,
+        doc: Document,
+        path: PathBuf,
+        version: editable_document::FileRevision,
+    ) {
         self.install_document(ctx.clone(), doc, filename(&path));
-        self.document_path = Some(path);
+        self.origin = Origin::Editable { path, version };
         self.notify("Editable document opened.", false);
     }
 
     pub(super) fn can_save_document(&self) -> bool {
         self.doc.is_some()
             && self.job.is_none()
-            && self.editing_capture.is_none()
-            && self.selecting_display.is_none()
+            && self.origin.session_path().is_none()
+            && self.picker.is_none()
     }
 
     pub(super) fn save_document(&mut self, ctx: &egui::Context, save_as: bool) {
         if !self.can_save_document() {
             return;
         }
-        if let Some(path) = self.document_path.clone().filter(|_| !save_as) {
-            self.save_document_to(ctx, path, SaveMode::Replace);
-            return;
+        if !save_as {
+            if let Origin::Editable { path, version } = &self.origin {
+                self.save_document_to(ctx, path.clone(), SaveMode::Replace(*version));
+                return;
+            }
         }
 
-        let name = self.document_path.as_deref().map_or_else(
-            || {
-                format!(
-                    "{}.{}",
-                    self.quick_settings.filename_prefix,
-                    editable_document::EXTENSION
-                )
-            },
-            filename,
-        );
+        let name = self
+            .origin
+            .document_path()
+            .map(PathBuf::as_path)
+            .map_or_else(
+                || {
+                    format!(
+                        "{}.{}",
+                        self.quick_settings.filename_prefix,
+                        editable_document::EXTENSION
+                    )
+                },
+                filename,
+            );
         let path = rfd::FileDialog::new()
             .set_title("Save Document · keeps pixels beneath crops and redactions")
             .set_directory(&self.quick_settings.destination)
@@ -89,14 +89,20 @@ impl Framecraft {
         saved: PublishedDocument,
         revision: u64,
     ) {
+        if revision != self.revision {
+            self.continue_after_save = false;
+            return;
+        }
         let PublishedDocument {
             path,
+            version,
             directory_sync_error,
         } = saved;
         self.name = filename(&path);
         let display = path.display().to_string();
-        self.document_path = Some(path);
+        self.origin = Origin::Editable { path, version };
         if let Some(err) = directory_sync_error {
+            self.invalidate_saved_state();
             self.continue_after_save = false;
             self.notify(
                 format!("Document written to {display}, but folder sync failed: {err}. Check the file and save again."),
@@ -163,7 +169,7 @@ mod tests {
         first.changed();
         first.save_document_to(&ctx, path.clone(), SaveMode::New);
         finish_job(&mut first, &ctx);
-        assert_eq!(first.document_path.as_ref(), Some(&path));
+        assert_eq!(first.origin.document_path(), Some(&path));
         assert_eq!(first.saved_revision, first.revision);
         let rendered = editor::render(first.doc.as_ref().unwrap()).unwrap();
         first.request(&ctx, Pending::Quit);
@@ -175,7 +181,7 @@ mod tests {
         second.open_path(&ctx, path.clone());
         finish_job(&mut second, &ctx);
         assert_eq!(second.saved_revision, second.revision);
-        assert!(second.undo.is_empty());
+        assert!(second.history.undo.is_empty());
         let doc = second.doc.as_ref().unwrap();
         assert_eq!(editor::render(doc).unwrap(), rendered);
         let Annotation::Text { text, .. } = &mut second.doc.as_mut().unwrap().annotations[0] else {
@@ -198,11 +204,36 @@ mod tests {
         second.save_document(&ctx, false);
         finish_job(&mut second, &ctx);
         assert!(second.doc.is_none());
-        assert!(second.document_path.is_none());
+        assert!(second.origin.document_path().is_none());
         assert!(matches!(
             &editable_document::open(&path).unwrap().annotations[0],
             Annotation::Text { text, .. } if text == "Revised label"
         ));
+    }
+
+    #[test]
+    fn unconfirmed_replacement_cannot_reuse_the_previous_saved_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.framecraft");
+        let ctx = egui::Context::default();
+        let mut app = Framecraft::with_context(&ctx, false);
+        app.load(ctx.clone(), image::RgbaImage::new(80, 60), "First".into());
+        let saved =
+            editable_document::save(app.doc.as_ref().unwrap(), &path, SaveMode::New).unwrap();
+        let version = saved.version;
+        app.receive_document_save(&ctx, saved, app.revision);
+        app.tool = Tool::Arrow;
+        app.commit(Point { x: 1., y: 2. }, Point { x: 12., y: 16. });
+        let mut next =
+            editable_document::save(app.doc.as_ref().unwrap(), &path, SaveMode::Replace(version))
+                .unwrap();
+        next.directory_sync_error = Some("injected".into());
+        app.receive_document_save(&ctx, next, app.revision);
+        assert!(app.error);
+        app.undo(false);
+        app.request(&ctx, Pending::CloseScreenshot);
+        assert!(matches!(app.pending, Some(Pending::CloseScreenshot)));
+        assert_eq!(editable_document::open(&path).unwrap().annotations.len(), 1);
     }
 
     #[test]

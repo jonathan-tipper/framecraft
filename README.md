@@ -10,11 +10,15 @@ It's built for the work around a screenshot: explaining a bug, documenting a pro
 
 Current release: **0.3.0-beta.6**, for Apple silicon. The beta is ad-hoc signed and isn't Apple-notarised; macOS may require first-launch approval. [Installation details](docs/INSTALLATION.md).
 
-![Framecraft's screenshot editor with labelled annotation tools, a text label and an arrow pointing to a detail in a sample image.](docs/images/screenshot-editor.jpg)
+### Development build
 
-*The native Mac editor, showing generated sample content. Add context with the tool rail, adjust a selected mark in the inspector, then copy or save the result.*
+The source build includes a redesigned editor and **Copy and save editable document**. Choose it under **Settings → After capture** to paste straight away and keep a .framecraft file. Editable documents retain the original pixels under crops and redactions. Use **Copy** or **Export PNG…** in the editor to share the flattened result.
 
-## How it works
+![Framecraft in dark mode with the arrow tool and inspector open.](docs/images/editor-dark.png)
+
+*Native development build with synthetic content. See [Capture](docs/images/capture.png), [Settings](docs/images/settings.png), the [light editor](docs/images/editor-light.png) and [session review](docs/images/review.png).*
+
+## How the downloadable beta works
 
 ### For a quick screenshot
 

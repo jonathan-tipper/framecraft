@@ -3,6 +3,7 @@ pub mod capture;
 pub mod desktop;
 pub mod editable_document;
 pub mod editor;
+mod file_revision;
 pub mod library;
 pub mod naming;
 #[cfg(feature = "ui")]

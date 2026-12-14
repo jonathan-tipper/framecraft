@@ -252,8 +252,8 @@ impl Framecraft {
             let path = saved.path.clone();
             let pixels = last.pixels.clone();
             self.start_job(ctx, "Opening last editable capture…", move || {
-                Ok(match editable_document::open(&path) {
-                    Ok(doc) => Outcome::DocumentOpened(doc, path),
+                Ok(match editable_document::open_versioned(&path) {
+                    Ok((doc, v)) => Outcome::DocumentOpened(doc, path, v),
                     Err(error) => Outcome::RecoveredLastCapture(pixels, error),
                 })
             });
@@ -632,7 +632,7 @@ mod tests {
             }
         };
         wait_until_opened(&mut app);
-        assert_eq!(app.document_path.as_ref(), Some(&path));
+        assert_eq!(app.origin.document_path(), Some(&path));
         assert_eq!(app.doc.as_ref().unwrap().source, pixels);
         assert!(!app.fresh_capture);
 
@@ -641,7 +641,7 @@ mod tests {
         wait_until_opened(&mut app);
         assert!(app.error && app.status.contains("retained original"));
         assert_eq!(app.doc.as_ref().unwrap().source, pixels);
-        assert!(app.fresh_capture && app.document_path.is_none());
+        assert!(app.fresh_capture && app.origin.document_path().is_none());
     }
 
     #[test]

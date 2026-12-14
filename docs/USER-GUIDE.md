@@ -1,6 +1,6 @@
 # Framecraft 0.3 user guide
 
-This guide covers beta 6. For a test report, include the version and running-copy path shown in **More Capture → Screen Access… → Which copy is running?**. [Installation guide](INSTALLATION.md) · [Test results](TEST-NOTES.md)
+This guide covers the development build. The public beta 6 has an earlier editor and capture settings. For a test report, include the version and running-copy path shown in **More → Screen Access… → Which copy is running?**. [Installation guide](INSTALLATION.md) · [Test results](TEST-NOTES.md)
 
 ## Install and take a screenshot
 
@@ -8,11 +8,15 @@ Drag Framecraft from the disk image into Applications, eject it and open the ins
 
 Choose **Capture Area…** in the window or from the menu bar icon. Drag a rectangle. Escape cancels. In the default editor mode, the selected pixels open for annotation. For capture from another app, configure **Copy and return** or **Save and return** under [Set up everyday capture](#set-up-everyday-capture). Stop an active collection before taking a one-off grab.
 
-**Screenshot** is the editor. New captures and imports retain their pixel dimensions and have no added background or shadow. **Background & framing** is optional. **More Actions** contains **Copy Text…**, **Drag Image File…** and, for saved images, **Reveal Saved Image in Finder**.
+Choose **Edit** to change the source or **Preview** to check what you’ll copy or export. **Inspector** opens the properties panel. It opens automatically when you select a mark or a drawing tool. For an existing arrow, rectangle or drawing, change the colour or weight and choose **Apply**. **Cancel** drops the pending change. The next drawing keeps its own defaults.
+
+![Editor with the inspector closed](images/editor-light.png)
+
+New captures and imports retain their pixel dimensions and have no added background or shadow. Open **Inspector → Background & framing** to add a surround, corners or shadow. **More** contains **Copy Text…**, **Drag Image File…** and, for saved images, **Reveal Saved Image in Finder**.
 
 ## Set up a capture session
 
-Open **Sessions → Start a new collection**. Enter a title, choose a destination and set the display number. Framecraft creates a new dated subfolder inside that destination. Use **Choose capture area…** to take a display snapshot, drag a crop around the useful content, then confirm **Use this area**. Confirming **Use full display** includes everything on that display.
+Open **Sessions → Start a new collection**. If you’re reviewing frames, choose **New or saved sessions** first. Enter a title, choose a destination and set the display number. Framecraft creates a new dated subfolder inside that destination. Use **Choose capture area…** to take a display snapshot, drag a crop around the useful content, then confirm **Use this area**. Confirming **Use full display** includes everything on that display. Cancelling the selection discards the temporary preview and leaves your editor document alone.
 
 Keep participant tiles, chat and other unwanted content outside the rectangle. The source is a fixed display rectangle, not a tracked window. It stays fixed when content moves. A source dimension change pauses capture; equal-sized display reordering cannot be detected. Stop and select again after changing your display arrangement.
 
@@ -40,15 +44,15 @@ The capture-frame menu bar icon shows **Capture Area** with the everyday shortcu
 | `Cmd+Option+P` | Pause/resume an active session |
 | `Cmd+Option+X` | Stop an active session |
 | `Cmd+Option+4`, `5`, `3` | One-off area, window, primary-screen capture while Framecraft is active |
-| `Cmd+,` | Open Capture setup |
-| `Cmd+O` | Open a PNG/JPEG in the Editor |
-| `Cmd+S` | Save edited session copy, or export a standalone PNG |
+| `Cmd+,` | Open capture settings |
+| `Cmd+O` | Open a PNG, JPEG or .framecraft document |
+| `Cmd+S` | Save an open editable document, save an edited session copy or export a standalone PNG |
 | `Cmd+Shift+C` | Copy current composed image in the Editor |
 | `Cmd+Z`, `Cmd+Shift+Z` | Undo, redo |
 
 Capture commands are application-wide while Framecraft is active and no collection is running. Save/copy/undo apply to the visible Screenshot editor; they do not edit a hidden document in Sessions. Text-entry controls take priority over document editing shortcuts.
 
-Open **More Capture → Session & app shortcuts…** for the session bindings and application command reference. Command (⌘) and Option (⌥) are the Mac keys beside the space bar. The first section lists screenshot commands. The second has checkboxes for Command, Option, Control and Shift, plus a key menu for the three session actions. Choose at least one modifier. Letters, digits and F1–F24 are available. Duplicate or reserved bindings show an error; if another app occupies a combination, choose another. Existing saved shortcuts keep their meaning. **Restore Defaults** changes the form; **Save Shortcuts** keeps the changes. Session shortcuts become active only when a collection starts.
+Open **More → Session & app shortcuts…** for the session bindings and application command reference. Command (⌘) and Option (⌥) are the Mac keys beside the space bar. The first section lists screenshot commands. The second has checkboxes for Command, Option, Control and Shift, plus a key menu for the three session actions. Choose at least one modifier. Letters, digits and F1–F24 are available. Duplicate or reserved bindings show an error; if another app occupies a combination, choose another. Existing saved shortcuts keep their meaning. **Restore Defaults** changes the form; **Save Shortcuts** keeps the changes. Session shortcuts become active only when a collection starts.
 
 In **Collection options**, **Save as defaults** retains the title, destination, display number, mode, timing/change controls, naming choice and stop limits. Defaults are also saved when starting or closing the app. **Restore defaults** restores the initial settings. A previous region is shown only as a hint: select and confirm the source again before capture. Restart never resumes a session automatically.
 
@@ -58,7 +62,7 @@ An original is saved before optional naming starts. Names contain a UTC timestam
 
 OCR failure, a full naming queue or text with no useful heading leaves a fallback name. The PNG is still saved. **Rename** is authoritative even if a background suggestion arrives later. Collisions receive a new suffix instead of replacing another capture.
 
-In **Collected screenshots**, choose **Original screenshot** or an **Edited copy** variant before copying, dragging, revealing, editing or adding it to a pack. Saved variants load their already flattened pixels without automatically adding a second border or shadow. A missing edited file causes an error; the app does not silently substitute its original. **Reveal** locates the selected saved file in Finder. It does not save current editor changes.
+In **Session review**, select a frame in the list to preview it. The frame stays in view when you reorder it. Choose **Original screenshot** or an **Edited copy** variant before copying, dragging, revealing, editing or adding it to a pack. Saved variants load their already flattened pixels without automatically adding a second border or shadow. A missing edited file causes an error; the app does not silently substitute its original. **Reveal** locates the selected saved file in Finder. It does not save current editor changes.
 
 ## Reopen, import and recover
 
@@ -87,19 +91,19 @@ Choose **Edit image** on a frame, import a PNG/JPEG, or use **Capture Area…**.
 
 The left rail names each tool alongside its icon; the right inspector shows the relevant properties. Use arrows, rectangles, highlights, pixelation, freehand ink, redactions, text or numbered steps. **Select** chooses a mark for revision, movement or deletion. When objects overlap, selection follows their visual order: redactions take priority, ordinary annotations sit above pixelation, and later pixelation regions cover earlier ones. Use **Select mark** to choose an obscured mark. **Delete selected mark** removes it; the Left/Right/Up/Down controls nudge it by 1 source pixel. Moving keeps a shape together and within the source bounds; an oversized label must be reduced before it can move.
 
-Choose **Text**, click the image where the label should start, then type into the focused **Add text** dialog. Choose **Add text** to commit, or **Cancel** / Escape to discard the draft. Select an existing label and choose **Edit text…**, or double-click it, to change wording, size and colour together. **Apply changes** creates one undo step. Empty labels cannot be committed. Text supports explicit newlines, up to 2,048 Unicode characters and 32 lines, at 8–128 source pixels. The embedded Hack font displays unsupported glyphs as `?`; there is no automatic wrapping or complex-script shaping. Numbered steps have separate controls, values 1–9,999 and a badge-size setting. Preview and export share the pixel renderer. Undo/redo affects in-memory edits.
+Choose **Text**, click the image where the label should start, then type into the focused **Add text** dialog. Choose **Add text** to commit, or **Cancel** / Escape to discard the draft. Select an existing label and choose **Edit text…**, or double-click it, to change wording, size and colour together. **Apply changes** creates one undo step. Empty labels cannot be committed. Text supports explicit newlines, up to 2,048 Unicode characters and 32 lines, at 8–256 source pixels. The embedded Hack font displays unsupported glyphs as `?`; there is no automatic wrapping or complex-script shaping. Numbered steps have separate controls, values 1–9,999 and a badge-size setting. Preview and export share the pixel renderer. Undo/redo affects in-memory edits.
 
 Opaque redactions render after other marks and destroy the covered pixels in the flattened export. The source image and undo history remain in memory, and the original file remains on disk. **Save edited copy** writes another PNG beside the original; a normal PNG export is also available.
 
-**Close screenshot** leaves the current editor without quitting Framecraft. A new capture or an image with unsaved edits asks for **Save**, **Discard changes** or **Cancel**. Copying the image does not save a file and does not remove this decision. Cancel or a failed/cancelled save keeps the screenshot and edits. A clean file-backed image can close directly. Closing a session image returns to session review; closing a standalone image returns to capture-ready. Discard removes in-memory work, not original or previously saved files. Quit and replacement retain their separate save guards.
+**Close** leaves the current editor without quitting Framecraft. A new capture or an image with unsaved edits asks for **Save**, **Discard changes** or **Cancel**. Copying the image does not save a file and does not remove this decision. Cancel or a failed/cancelled save keeps the screenshot and edits. A clean file-backed image can close directly. Closing a session image returns to session review; closing a standalone image returns to capture-ready. Discard removes in-memory work, not original or previously saved files. Quit and replacement retain their separate save guards.
 
 ## Save and reopen editable screenshots
 
-Use **Save Document** in the standalone editor to keep the source image, crop, annotations and framing in a single `.framecraft` file. Reopen it with **Open Document…** on the capture screen or under **More Actions** in the editor. The saved text and other marks can be changed again. A file can move independently of the screenshot it was created from.
+Use **Save Document…** in the standalone editor to keep the source image, crop, annotations and framing in a single `.framecraft` file. Reopen it with **Open…** on the capture screen or under **More** in the editor. The saved text and other marks can be changed again. A file can move independently of the screenshot it was created from.
 
-**Save Document** or ⌘S updates an open document. **More Actions → Save Document As…** saves the same edits under a new name. If a folder becomes unavailable, choose another location and save there. An unreadable or unsupported file leaves the current editor open.
+**Save** or ⌘S updates an open document. If another app has changed, moved or replaced it, use **More → Save Document As…** to keep both versions. If a folder becomes unavailable, choose another location and save there. An unreadable or unsupported file leaves the current editor open.
 
-The editable file retains pixels under crops and redactions. Use **Save PNG…** to share only the rendered result. PNG export leaves editable changes pending. The editable file lives at the chosen path and can be deleted in Finder.
+The editable file retains pixels under crops and redactions. Use **Export PNG…** to share only the rendered result. PNG export leaves editable changes pending. The editable file lives at the chosen path and can be deleted in Finder.
 
 ## Highlight, pixelate and correct a mistake
 
@@ -115,7 +119,7 @@ For one-off capture, **Capture → Cancel Capture** is enabled while the capture
 
 ## Copy recognised text
 
-Use **More Actions → Copy Text…** in the Screenshot editor. Recognition receives the current composed image, including crop, styling and redactions. Review the resulting text, then explicitly copy it. Editing or replacing the image invalidates an old result. Failure, cancellation and empty results leave the clipboard unchanged.
+Use **More → Copy Text…** in the Screenshot editor. Recognition receives the current composed image, including crop, styling and redactions. Review the resulting text, then explicitly copy it. Editing or replacing the image invalidates an old result. Failure, cancellation and empty results leave the clipboard unchanged.
 
 This is local Apple Vision OCR. Numbers, URLs, interface labels and footer text are retained, unlike filename heading selection. Reading order is approximate: top-to-bottom rows and left-to-right regions. Tables, columns and complex layouts can need correction. Supported languages and recognition quality depend on installed Apple Vision.
 
@@ -123,11 +127,11 @@ Recognition composites transparent pixels onto white and normalises predominantl
 
 ## Copy, drag or export a pack
 
-**Copy image** uses the chosen saved variant in Session, or **Current edits** in the Editor. **More → Drag a copy…** in Sessions, or **More Actions → Drag Image File…** in Screenshot, creates a flattened PNG named `frame-0001.png`; drag its prepared-file control into an accepting application. Keep Framecraft open until the receiver has imported it. Prepared files stay in private temporary directories until exit, with best-effort cleanup. Cancelling the native drag does not remove the prepared file immediately. Receiving-app support requires native testing; use copy or PNG export if a target rejects the drag.
+**Copy image** uses the chosen saved version in Sessions. **Copy** in the editor uses your current edits. **More → Drag a copy…** in Sessions, or **More → Drag Image File…** in Screenshot, creates a flattened PNG named `frame-0001.png`; drag its prepared-file control into an accepting application. Keep Framecraft open until the receiver has imported it. Prepared files stay in private temporary directories until exit, with best-effort cleanup. Cancelling the native drag does not remove the prepared file immediately. Receiving-app support requires native testing; use copy or PNG export if a target rejects the drag.
 
 For multiple frames:
 
-1. Select the frames in **Collected screenshots** and choose each saved variant.
+1. In **Session review**, choose the saved variant for each frame, then tick **Include in pack**. Changing the version clears its pack selection. The list shows the pack order.
 2. Enter captions and use **Move up/Move down** to set order.
 3. Choose **Review share pack…**. Check every preview, variant, caption and the file count.
 4. Choose a new folder name and a destination outside the source session folder and its descendants. Export.
@@ -157,7 +161,7 @@ Framecraft does not automatically delete originals or clean up session folders. 
 
 ## Set up everyday capture
 
-First launch opens **Make capture yours**. Reopen it from **Capture setup** or the app’s Settings menu. **More Capture → Session & app shortcuts…** contains the separate session controls.
+First launch opens **Set up capture**. On later visits choose **Settings** on the Capture screen or **More → Capture settings…** in the editor. Choose **After capture**, **Files & naming**, **Shortcut** or **Permissions** directly, then **Save changes**. Use **Change…** on the Capture screen to switch the output mode. **More → Session & app shortcuts…** contains the separate session controls.
 
 1. **Access.** Check screen permission and request it when ready. Finish setup even if you want to defer capture access. macOS controls the grant.
 2. **Shortcut.** Choose **Record shortcut**, press the keys together, and confirm your choice. Escape abandons recording. The alternative controls let you select individual keys. **Use menu bar only** keeps capture available without a global shortcut. The suggested ⌘⇧2 means Command–Shift–2. If another app already uses it, choose another chord. Ordinary typing, standard edit commands and Apple’s screenshot shortcuts are protected.
@@ -180,6 +184,6 @@ Framecraft holds one direct capture in memory. **Last Capture Options → Clear 
 
 **Copy and return** and **Copy and save editable document** use a host-only macOS pasteboard. Those writes stay outside Universal Clipboard. An explicit copy from the editor uses the ordinary system clipboard, which can participate in Apple’s Universal Clipboard if enabled. Local clipboard managers and receiving apps can retain their own copies. [Apple Universal Clipboard](https://support.apple.com/en-gb/102430)
 
-Preferences live at `~/Library/Application Support/Framecraft/quick-capture.json`. Reopen Capture setup to change them. A legacy shortcut that could intercept typing or editing needs review before it can be registered. Framecraft also works from its menu bar while keys are off.
+Preferences live at `~/Library/Application Support/Framecraft/quick-capture.json`. Open **Settings** to change them. A legacy shortcut that could intercept typing or editing needs review before it can be registered. Framecraft also works from its menu bar while keys are off.
 
-Use **Open Document…** for an editable screenshot, or **Open Image…** to add new markup to a PNG or JPEG.
+Use **Open…** for a .framecraft document, PNG or JPEG. The editor also accepts these files by drag and drop.

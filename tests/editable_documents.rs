@@ -101,7 +101,7 @@ fn moved_document_reopens_with_identical_marks_and_output_and_can_be_edited() {
     assert_eq!(receipt.path, path);
     assert!(receipt.directory_sync_error.is_none());
     fs::rename(path, &moved).unwrap();
-    let mut reopened = editable_document::open(&moved).unwrap();
+    let (mut reopened, version) = editable_document::open_versioned(&moved).unwrap();
     assert_eq!(reopened.source, expected.source);
     assert_eq!(reopened.crop, expected.crop);
     assert_eq!(reopened.annotations, expected.annotations);
@@ -113,7 +113,7 @@ fn moved_document_reopens_with_identical_marks_and_output_and_can_be_edited() {
     reopened.crop.take();
     expected.annotations.clone_from(&reopened.annotations);
     expected.crop = None;
-    editable_document::save(&reopened, &moved, SaveMode::Replace).unwrap();
+    editable_document::save(&reopened, &moved, SaveMode::Replace(version)).unwrap();
     let reopened = editable_document::open(&moved).unwrap();
     assert_eq!(reopened.annotations, expected.annotations);
     assert_eq!(
@@ -158,7 +158,12 @@ fn failed_save_and_name_collision_leave_the_prior_document_intact() {
     let mut expected = edited_document();
     assert!(editable_document::save(&expected, &path, SaveMode::New).is_err());
     expected.crop.as_mut().unwrap().width = u32::MAX;
-    assert!(editable_document::save(&expected, &path, SaveMode::Replace).is_err());
+    assert!(editable_document::save(
+        &expected,
+        &path,
+        SaveMode::Replace(editable_document::open_versioned(&path).unwrap().1)
+    )
+    .is_err());
     assert_eq!(fs::read(&path).unwrap(), V1);
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     let missing = root.path().join("missing").join("capture.framecraft");
@@ -193,7 +198,28 @@ fn failed_publication_cleans_up_the_stage() {
     fs::create_dir(&path).unwrap();
     let marker = path.join("untouched");
     fs::write(&marker, b"existing").unwrap();
-    assert!(editable_document::save(&edited_document(), &path, SaveMode::Replace).is_err());
+    assert!(editable_document::save(&edited_document(), &path, SaveMode::New).is_err());
     assert_eq!(fs::read(&marker).unwrap(), b"existing");
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn changed_or_missing_document_is_not_replaced_or_confirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("v.framecraft");
+    let mut saved = editable_document::save(&edited_document(), &path, SaveMode::New).unwrap();
+    let (doc, v) = editable_document::open_versioned(&path).unwrap();
+    let new = editable_document::save(&doc, &path, SaveMode::Replace(v)).unwrap();
+    assert!(editable_document::save(&doc, &path, SaveMode::Replace(v)).is_err());
+    saved.directory_sync_error = Some("injected".into());
+    saved.retry_directory_sync();
+    assert!(saved.directory_sync_error.is_some());
+    let mut changed = fs::read(&path).unwrap();
+    changed[20] ^= 1;
+    fs::write(&path, &changed).unwrap();
+    assert!(editable_document::save(&doc, &path, SaveMode::Replace(new.version)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), changed);
+    fs::remove_file(&path).unwrap();
+    assert!(editable_document::save(&doc, &path, SaveMode::Replace(new.version)).is_err());
+    assert!(!path.exists());
 }

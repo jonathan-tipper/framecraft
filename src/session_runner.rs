@@ -359,6 +359,7 @@ fn run(
         let mut detector = ChangeDetector::new(config.change.clone());
         let mut clock = CaptureClock::new(state.snapshot().generation(), started.elapsed());
         let mut count = 0;
+        let mut pending_thumbnail = None;
         let finish_reason = loop {
             let current = state.snapshot();
             if current.phase() == STOPPED {
@@ -374,6 +375,28 @@ fn run(
             }
             if current.phase() == PAUSED {
                 std::thread::sleep(POLL_INTERVAL);
+                continue;
+            }
+            if let Some(thumb) = pending_thumbnail.take() {
+                match store.retry_pending_sync() {
+                    Ok(Some(saved)) => {
+                        count += 1;
+                        send(
+                            &events,
+                            &wake,
+                            SessionEvent::Saved(store.handle(saved), thumb),
+                        );
+                    }
+                    Ok(None) => {
+                        break "The pending capture could not be found. Reopen the session."
+                    }
+                    Err(error) => {
+                        pending_thumbnail = Some(thumb);
+                        if state.pause_if_current(current) {
+                            send(&events, &wake, SessionEvent::Paused(error));
+                        }
+                    }
+                }
                 continue;
             }
             let request = if clock.pending_manual {
@@ -442,15 +465,11 @@ fn run(
                         let handle = store.handle(saved.clone());
                         count += 1;
                         detector.mark_saved(&pixels, elapsed);
-                        let thumb = image::DynamicImage::ImageRgba8(pixels.clone())
-                            .thumbnail(180, 110)
-                            .to_rgba8();
+                        let thumb = crate::editor::fit_preview(&pixels, 180, 110);
                         send(&events, &wake, SessionEvent::Saved(handle.clone(), thumb));
                         if naming_enabled {
                             // Bounded background work. A slow recogniser cannot grow memory forever.
-                            let naming_image = image::DynamicImage::ImageRgba8(pixels)
-                                .thumbnail(2048, 2048)
-                                .to_rgba8();
+                            let naming_image = crate::editor::fit_preview(&pixels, 2048, 2048);
                             if names.try_send((handle, saved, naming_image)).is_err() {
                                 send(
                                     &events,
@@ -464,12 +483,14 @@ fn run(
                         }
                     }
                     Err(e) => {
+                        let message = if store.pending_path().is_some() {
+                            pending_thumbnail = Some(crate::editor::fit_preview(&pixels, 180, 110));
+                            e
+                        } else {
+                            format!("Saving failed. Session paused: {e}")
+                        };
                         if state.pause_if_current(current) {
-                            send(
-                                &events,
-                                &wake,
-                                SessionEvent::Paused(format!("Saving failed. Session paused: {e}")),
-                            );
+                            send(&events, &wake, SessionEvent::Paused(message));
                         }
                     }
                 }
@@ -481,6 +502,12 @@ fn run(
         if naming_worker.join().is_err() {
             return format!(
                 "{finish_reason} Automatic naming stopped unexpectedly; PNGs remain saved."
+            );
+        }
+        if let Some(path) = store.pending_path() {
+            return format!(
+                "Stopped with folder sync unconfirmed for {}. Reopen the session for recovery.",
+                path.display()
             );
         }
         finish_reason.into()
